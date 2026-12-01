@@ -219,34 +219,25 @@
                     </div>
                 @endcan
 
-                @can('users.manage')
+                @can(['activity-logs.view', 'users.manage'])
                     <div>
                         <p class="sidebar-section-label mb-3 px-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                            Manajemen Akun
-                        </p>
-
-                        <a
-                            href="{{ route('admin.users.index') }}"
-                            title="Pengguna"
-                            class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition
-                            {{ request()->routeIs('admin.users.index') ? 'bg-brand-light text-brand-dark' : 'text-slate-600 hover:bg-slate-50 hover:text-brand-dark' }}"
-                        >
-                            <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m16-10a4 4 0 0 0 0-8m4 18v-2a4 4 0 0 0-3-3.87M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"/>
-                            </svg>
-
-                            <span class="sidebar-label whitespace-nowrap">Manajemen Admin</span>
-                        </a>
-                    </div>
-                @endcan
-
-                @can('activity-logs.view')
-                    <div>
-                        <p class="sidebar-section-label mb-3 px-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                            Sistem
+                           Manajemen Sistem
                         </p>
 
                         <div class="space-y-1">
+                            <a
+                                href="{{ route('admin.users.index') }}"
+                                title="Pengguna"
+                                class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition
+                                {{ request()->routeIs('admin.users.index') ? 'bg-brand-light text-brand-dark' : 'text-slate-600 hover:bg-slate-50 hover:text-brand-dark' }}"
+                            >
+                                <svg class="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m16-10a4 4 0 0 0 0-8m4 18v-2a4 4 0 0 0-3-3.87M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"/>
+                                </svg>
+
+                                <span class="sidebar-label whitespace-nowrap">Kelola Akun</span>
+                            </a>
                             <a
                                 href="{{ route('admin.activity-logs.index') }}"
                                 title="Log Aktivitas"

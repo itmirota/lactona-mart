@@ -4,7 +4,7 @@
 @section('page-heading', 'Tambah Produk')
 
 @section('content')
-<div class="mx-auto max-w-6xl">
+<div class="mx-auto max-w-7xl">
     <div class="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <h1 class="text-2xl font-bold text-gray-800">Tambah Produk Baru</h1>
         <a href="{{ route('admin.products.index') }}" class="flex items-center text-gray-600 hover:text-brand-dark">
@@ -44,26 +44,70 @@
             <section data-product-step="1" class="space-y-8">
             <div class="grid grid-cols-1 gap-6 md:grid-cols-2">
                 <div class="md:col-span-2">
-                    <label for="category_id" class="mb-1 block text-sm font-medium text-gray-700">Kategori Produk <span class="text-red-500">*</span></label>
-                    <select name="category_id" id="category_id" required class="w-full rounded-lg border border-gray-300 px-4 py-2 outline-none focus:border-brand-dark focus:ring-brand-dark">
-                        <option value="">-- Pilih Kategori --</option>
-                        @foreach ($categories as $category)
-                            <option value="{{ $category->id }}" @selected(old('category_id') == $category->id)>{{ $category->name }}</option>
-                        @endforeach
-                    </select>
-                    @error('category_id') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
-                </div>
-
-                <div class="md:col-span-2">
                     <label for="name" class="mb-1 block text-sm font-medium text-gray-700">Nama Produk <span class="text-red-500">*</span></label>
                     <input type="text" name="name" id="name" value="{{ old('name') }}" required maxlength="255" placeholder="Contoh: Lactona Ibu Rasa Cokelat" class="w-full rounded-lg border border-gray-300 px-4 py-2 outline-none focus:border-brand-dark focus:ring-brand-dark">
                     @error('name') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
                 </div>
 
-                <div class="md:col-span-2">
-                    <label for="price" class="mb-1 block text-sm font-medium text-gray-700">Harga (Rp) <span class="text-red-500">*</span></label>
-                    <input type="number" name="price" id="price" value="{{ old('price') }}" required min="0" step="0.01" placeholder="Contoh: 59000" class="w-full rounded-lg border border-gray-300 px-4 py-2 outline-none focus:border-brand-dark focus:ring-brand-dark">
-                    @error('price') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+                <div class="md:col-span-2 grid grid-cols-1 gap-4 md:grid-cols-[minmax(0,1fr)_auto] md:items-start">
+                    <!-- Kategori Produk -->
+                    <div>
+                        <label for="category_id" class="mb-1 block text-sm font-medium text-gray-700">
+                            Kategori Produk <span class="text-red-500">*</span>
+                        </label>
+
+                        <select
+                            name="category_id"
+                            id="category_id"
+                            required
+                            class="w-full rounded-lg border border-gray-300 px-4 py-2 outline-none focus:border-brand-dark focus:ring-brand-dark"
+                        >
+                            <option value="">-- Pilih Kategori --</option>
+                            @foreach ($categories as $category)
+                                <option value="{{ $category->id }}" @selected(old('category_id') == $category->id)>
+                                    {{ $category->name }}
+                                </option>
+                            @endforeach
+                        </select>
+
+                        @error('category_id')
+                            <p class="mt-1 text-sm text-red-600">{{ $message }}</p>
+                        @enderror
+                    </div>
+
+                    <!-- Status Produk -->
+                    <div>
+                        <label class="mb-1 block text-sm font-medium text-gray-700">
+                            Status Produk
+                        </label>
+
+                        <div class="flex h-[42px] items-center gap-2 rounded-lg border border-gray-300 px-3">
+                            <label for="is_active" class="cursor-pointer text-sm font-medium text-gray-700">
+                                Aktif
+                            </label>
+
+                            <label class="relative inline-flex cursor-pointer items-center">
+                                <input type="hidden" name="is_active" value="0">
+
+                                <input
+                                    type="checkbox"
+                                    name="is_active"
+                                    id="is_active"
+                                    value="1"
+                                    @checked(old('is_active', true))
+                                    class="peer sr-only"
+                                >
+
+                                <span class="h-5 w-9 rounded-full bg-gray-300 transition-colors peer-checked:bg-brand-dark"></span>
+
+                                <span class="pointer-events-none absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform peer-checked:translate-x-4"></span>
+                            </label>
+                        </div>
+
+                        @error('is_active')
+                            <p class="mt-1 text-sm text-red-600">{{ $message }}</p>
+                        @enderror
+                    </div>
                 </div>
 
                 <div class="md:col-span-2">

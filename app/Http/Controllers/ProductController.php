@@ -5,11 +5,14 @@ namespace App\Http\Controllers;
 use App\Models\CategoryProduct;
 use App\Models\Product;
 use App\Models\ProductVariant;
+use App\Models\ProductSku;
+// use App\Models\ProductSkuOption;
 use App\Services\ActivityLogger;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class ProductController extends Controller
@@ -70,7 +73,7 @@ class ProductController extends Controller
     private function variantValidationRules(): array
     {
         return [
-            'variant_types' => 'sometimes|array',
+            'variant_types' => 'required|array|min:1',
 
             'variant_types.*.id' => 'nullable|integer',
             'variant_types.*.name' => 'required|string|max:100',
@@ -84,6 +87,23 @@ class ProductController extends Controller
             'variant_types.*.variants.*.stock' => 'nullable|integer|min:0',
             'variant_types.*.variants.*.image' => 'nullable|image|mimes:jpeg,png,jpg,webp|max:2048',
             'variant_types.*.variants.*.is_active' => 'sometimes|boolean',
+        ];
+    }
+
+    private function skuValidationRules(): array
+    {
+        return [
+            'skus' => 'required|array|min:1',
+
+            'skus.*.id' => 'nullable|integer',
+            'skus.*.sku' => 'required|string|max:100|distinct',
+            'skus.*.price' => 'required|integer|min:0',
+            'skus.*.stock' => 'required|integer|min:0',
+            'skus.*.is_active' => 'required|boolean',
+
+            'skus.*.options' => 'required|array|min:1',
+            'skus.*.options.*.variant_type_index' => 'required|integer|min:0',
+            'skus.*.options.*.variant_index' => 'required|integer|min:0',
         ];
     }
 
@@ -181,10 +201,14 @@ class ProductController extends Controller
 
                 $variant->fill([
                     'name' => $variantData['name'],
-                    'price' => $variantData['price'] ?? null,
-                    'stock' => $variantData['stock'] ?? null,
+                    'price' => array_key_exists('price', $variantData)
+                        ? $variantData['price']
+                        : $variant->price,
+                    'stock' => array_key_exists('stock', $variantData)
+                        ? $variantData['stock']
+                        : $variant->stock,
                     'image' => $imagePath,
-                    'is_active' => (bool) ($variantData['is_active'] ?? false),
+                    'is_active' => (bool) ($variantData['is_active'] ?? $variant->is_active ?? false),
                     'sort_order' => $variantIndex,
                 ]);
 
@@ -220,6 +244,284 @@ class ProductController extends Controller
 
             $removedType->delete();
         }
+    }
+        
+    private function syncProductVariantsAndSkus(
+        Product $product,
+        Request $request,
+        array $variantTypes,
+        array $skuRows
+    ): void {
+        DB::transaction(function () use (
+            $product,
+            $request,
+            $variantTypes,
+            $skuRows
+        ) {
+            // Simpan kondisi SKU lama sebelum relasinya dihapus.
+            $oldSkuSnapshots = $product->skus()
+                ->with('options')
+                ->get()
+                ->mapWithKeys(function ($sku) {
+                    return [
+                        $sku->id => [
+                            'sku' => $sku->sku,
+                            'price' => $sku->price,
+                            'stock' => $sku->stock,
+                            'is_active' => $sku->is_active,
+                            'options' => $sku->options
+                                ->map(fn ($option) => [
+                                    'variant_type_id' => (int) $option->variant_type_id,
+                                    'product_variant_id' => (int) $option->product_variant_id,
+                                ])
+                                ->sortBy('variant_type_id')
+                                ->values()
+                                ->all(),
+                        ],
+                    ];
+                })
+                ->all();
+
+            // Hapus relasi pilihan SKU lama.
+            $product->skus()
+                ->get()
+                ->each(function ($sku) {
+                    $sku->options()->delete();
+                });
+
+            // Sinkronisasi jenis dan pilihan varian.
+            $this->syncVariantTypes(
+                $product,
+                $request,
+                $variantTypes
+            );
+
+            // Sinkronisasi SKU sekaligus mencatat perubahannya.
+            $this->syncSkus(
+                $product,
+                $skuRows,
+                $oldSkuSnapshots
+            );
+        });
+    }
+    
+    private function syncSkus(
+        Product $product,
+        array $skuRows,
+        array $oldSkuSnapshots = []
+    ): void {
+        $types = $product->variantTypes()
+            ->with('variants')
+            ->orderBy('sort_order')
+            ->get()
+            ->values();
+
+        if ($types->isEmpty()) {
+            throw ValidationException::withMessages([
+                'variant_types' => 'Minimal harus ada satu jenis varian.',
+            ]);
+        }
+
+        $savedSkuIds = [];
+        $combinationKeys = [];
+
+        foreach ($skuRows as $skuIndex => $skuData) {
+            $skuCode = strtoupper(trim($skuData['sku']));
+
+            $duplicateSku = ProductSku::query()
+            ->whereRaw('UPPER(TRIM(sku)) = ?', [$skuCode])
+            ->when(
+                ! empty($skuData['id']),
+                fn ($query) => $query->where('id', '!=', $skuData['id'])
+            )
+            ->exists();
+
+            if ($duplicateSku) {
+                throw ValidationException::withMessages([
+                    "skus.{$skuIndex}.sku" => "SKU {$skuCode} sudah digunakan.",
+                ]);
+            }
+
+            $options = $skuData['options'] ?? [];
+            $selectedTypeIndexes = [];
+            $selectedVariantIds = [];
+            $newOptions = [];
+
+            foreach ($options as $option) {
+                $typeIndex = (int) ($option['variant_type_index'] ?? -1);
+                $variantIndex = (int) ($option['variant_index'] ?? -1);
+
+                if (
+                    ! isset($types[$typeIndex])
+                    || ! isset($types[$typeIndex]->variants[$variantIndex])
+                    || in_array($typeIndex, $selectedTypeIndexes, true)
+                ) {
+                    throw ValidationException::withMessages([
+                        "skus.{$skuIndex}.options" => 'Pilihan varian SKU tidak valid.',
+                    ]);
+                }
+
+                $selectedTypeIndexes[] = $typeIndex;
+
+                $type = $types[$typeIndex];
+                $variant = $type->variants[$variantIndex];
+
+                $selectedVariantIds[] = (int) $variant->id;
+
+                $newOptions[] = [
+                    'variant_type_id' => (int) $type->id,
+                    'product_variant_id' => (int) $variant->id,
+                ];
+            }
+
+            if (count($selectedTypeIndexes) !== $types->count()) {
+                throw ValidationException::withMessages([
+                    "skus.{$skuIndex}.options" =>
+                        'Setiap SKU harus memiliki satu pilihan dari setiap jenis varian.',
+                ]);
+            }
+
+            // Validasi kombinasi varian tidak boleh sama.
+            sort($selectedVariantIds);
+
+            $combinationKey = implode('-', $selectedVariantIds);
+
+            if (isset($combinationKeys[$combinationKey])) {
+                throw ValidationException::withMessages([
+                    "skus.{$skuIndex}.options" =>
+                        'Kombinasi varian ini sudah digunakan oleh SKU lain.',
+                ]);
+            }
+
+            $combinationKeys[$combinationKey] = true;
+
+            usort(
+                $newOptions,
+                fn ($a, $b) => $a['variant_type_id'] <=> $b['variant_type_id']
+            );
+
+            // Ambil SKU lama atau buat SKU baru.
+            $isNew = empty($skuData['id']);
+
+            if (! $isNew) {
+                $sku = $product->skus()
+                    ->whereKey($skuData['id'])
+                    ->firstOrFail();
+            } else {
+                $sku = new ProductSku();
+                $sku->product_id = $product->id;
+            }
+
+            $oldData = $isNew
+                ? null
+                : ($oldSkuSnapshots[$sku->id] ?? null);
+
+            $newData = [
+                'sku' => $skuCode,
+                'price' => (int) $skuData['price'],
+                'stock' => (int) $skuData['stock'],
+                'is_active' => (bool) $skuData['is_active'],
+                'options' => $newOptions,
+            ];
+
+            $sku->fill([
+                'sku' => $newData['sku'],
+                'price' => $newData['price'],
+                'stock' => $newData['stock'],
+                'is_active' => $newData['is_active'],
+                'sort_order' => $skuIndex,
+            ]);
+
+            $sku->save();
+
+            // Simpan pilihan varian terbaru.
+            $sku->options()->delete();
+
+            foreach ($newOptions as $option) {
+                $sku->options()->create($option);
+            }
+
+            $savedSkuIds[] = $sku->id;
+
+            // Bandingkan hanya SKU yang memang sudah ada sebelumnya.
+            if ($oldData !== null) {
+                $oldComparable = [
+                    'sku' => $oldData['sku'],
+                    'price' => (int) $oldData['price'],
+                    'stock' => (int) $oldData['stock'],
+                    'is_active' => (bool) $oldData['is_active'],
+                ];
+
+                $newComparable = [
+                    'sku' => $newData['sku'],
+                    'price' => $newData['price'],
+                    'stock' => $newData['stock'],
+                    'is_active' => $newData['is_active'],
+                ];
+
+                $changes = [];
+
+                foreach ($newComparable as $field => $value) {
+                    if ($oldComparable[$field] !== $value) {
+                        $changes[$field] = [
+                            'before' => $oldComparable[$field],
+                            'after' => $value,
+                        ];
+                    }
+                }
+
+                if ($oldData['options'] !== $newOptions) {
+                    $changes['options'] = [
+                        'before' => $oldData['options'],
+                        'after' => $newOptions,
+                    ];
+                }
+            }
+        }
+
+        // Temukan SKU yang sudah tidak dikirim dari form.
+        $obsoleteSkus = $product->skus()
+            ->whereNotIn('id', $savedSkuIds)
+            ->get();
+
+        foreach ($obsoleteSkus as $obsoleteSku) {
+            $oldData = $oldSkuSnapshots[$obsoleteSku->id] ?? [
+                'sku' => $obsoleteSku->sku,
+                'price' => $obsoleteSku->price,
+                'stock' => $obsoleteSku->stock,
+                'is_active' => $obsoleteSku->is_active,
+                'options' => [],
+            ];
+
+            $obsoleteSku->delete();
+        }
+
+        // Perbarui kolom harga dan stok legacy pada produk.
+        $minimumPrice = $product->skus()->min('price') ?? 0;
+
+        $totalStock = $product->skus()
+            ->where('is_active', true)
+            ->sum('stock');
+
+        $product->update([
+            'price' => $minimumPrice,
+            'stock' => $totalStock,
+        ]);
+    }
+
+    private function normalizeSkuInputs(Request $request): void
+    {
+        $skus = $request->input('skus', []);
+
+        foreach ($skus as $index => $sku) {
+            if (isset($sku['sku'])) {
+                $skus[$index]['sku'] = strtoupper(trim($sku['sku']));
+            }
+        }
+
+        $request->merge([
+            'skus' => $skus,
+        ]);
     }
 
     public function search(Request $request)
@@ -267,7 +569,6 @@ class ProductController extends Controller
             'images',
         ]);
 
-        // Filter berdasarkan status produk dari dashboard.
         if ($request->query('status') === 'active') {
             $query->where('is_active', true);
         } elseif ($request->query('status') === 'inactive') {
@@ -295,13 +596,14 @@ class ProductController extends Controller
     public function store(Request $request): RedirectResponse
     {
         $nutritionEnabled = $request->boolean('nutrition_facts_enabled');
+
         $this->discardEmptyVariantTypes($request);
+        $this->normalizeSkuInputs($request);
 
         $validated = $request->validate(array_merge(
             [
                 'category_id' => 'required|exists:category_product,id',
                 'name' => 'required|string|max:255',
-                'price' => 'required|numeric|min:0',
                 'is_active' => 'required|boolean',
                 'stock' => 'nullable|integer|min:0',
                 'description' => 'nullable|string',
@@ -311,10 +613,9 @@ class ProductController extends Controller
                 'primary_image' => 'nullable|string|regex:/^new:\d+$/',
             ],
             $this->nutritionValidationRules($nutritionEnabled),
-            $this->variantValidationRules()
+            $this->variantValidationRules(),
+            $this->skuValidationRules()
         ));
-
-        $this->validatePriceAffectingVariantType($validated);
 
         if ($nutritionEnabled) {
             $validated['nutrition_facts'] = $this->normalizeNutritionFacts(
@@ -360,13 +661,11 @@ class ProductController extends Controller
         $product = Product::create([
             'category_id' => $validated['category_id'],
             'name' => $validated['name'],
-            'price' => $validated['price'],
+            'price' => 0,
             'is_active' => (bool) $validated['is_active'],
             'description' => $validated['description'] ?? null,
             'image' => $imagePath,
-            'stock' => !empty($validated['variant_types'])
-            ? 0
-            : ($validated['stock'] ?? 0),
+            'stock' => 0,
 
             'nutrition_facts' => $nutritionEnabled
                 ? $validated['nutrition_facts']
@@ -377,13 +676,12 @@ class ProductController extends Controller
             $product->images()->create($galleryImage);
         }
 
-        if (! empty($validated['variant_types'])) {
-            $this->syncVariantTypes(
-                $product,
-                $request,
-                $validated['variant_types']
-            );
-        }
+        $this->syncProductVariantsAndSkus(
+            $product,
+            $request,
+            $validated['variant_types'],
+            $validated['skus']
+        );
 
         ActivityLogger::log(
             'created',
@@ -412,6 +710,8 @@ class ProductController extends Controller
 
         $product->load([
             'variantTypes.variants',
+            'skus.options.variantType',
+            'skus.options.variant',
             'images',
         ]);
 
@@ -430,7 +730,6 @@ class ProductController extends Controller
             [
                 'category_id' => 'required|exists:category_product,id',
                 'name' => 'required|string|max:255',
-                'price' => 'required|numeric|min:0',
                 'is_active' => 'required|boolean',
                 'stock' => 'nullable|integer|min:0',
                 'description' => 'nullable|string',
@@ -442,10 +741,9 @@ class ProductController extends Controller
                 'primary_image' => ['nullable', 'string', 'regex:/^(current|gallery:\d+|new:\d+)$/', ],
             ],
             $this->nutritionValidationRules($nutritionEnabled),
-            $this->variantValidationRules()
+            $this->variantValidationRules(),
+            $this->skuValidationRules()
         ));
-
-        $this->validatePriceAffectingVariantType($validated);
 
         if ($nutritionEnabled) {
             $validated['nutrition_facts'] = $this->normalizeNutritionFacts(
@@ -505,16 +803,21 @@ class ProductController extends Controller
             $imagePath = null;
         }
 
+        $oldData = $product->only([
+            'name',
+            'category_id',
+            'price',
+            'stock',
+            'is_active',
+        ]);
+
+        // Simpan perubahan data produk.
         $product->update([
             'category_id' => $validated['category_id'],
             'name' => $validated['name'],
-            'price' => $validated['price'],
             'is_active' => (bool) $validated['is_active'],
             'description' => $validated['description'] ?? null,
             'image' => $imagePath,
-            'stock' => !empty($validated['variant_types'])
-                ? 0
-                : ($validated['stock'] ?? 0),
 
             'nutrition_facts' => $nutritionEnabled
                 ? $validated['nutrition_facts']
@@ -600,15 +903,12 @@ class ProductController extends Controller
             );
         }
 
-        if ($product->variantTypes()->exists()) {
-            $product->update([
-                'stock' => 0,
-            ]);
-        } else {
-            $product->update([
-                'stock' => $validated['stock'] ?? 0,
-            ]);
-        }
+        $this->syncProductVariantsAndSkus(
+            $product,
+            $request,
+            $validated['variant_types'],
+            $validated['skus']
+        );
 
         $oldPrice = (float) ($oldData['price'] ?? 0);
         $newPrice = (float) $product->price;
@@ -635,27 +935,35 @@ class ProductController extends Controller
             $description = "Memperbarui produk {$product->name}";
         }
 
-        ActivityLogger::log(
-            'updated',
-            'Produk',
-            $description,
-            $product,
-            [
-                'old' => $oldData,
-                'new' => $product->only([
-                    'name',
-                    'category_id',
-                    'price',
-                    'stock',
-                    'is_active',
-                ]),
-                'price_change' => $priceChanged ? [
-                    'before' => $oldPrice,
-                    'after' => $newPrice,
-                    'difference' => $newPrice - $oldPrice,
-                ] : null,
-            ]
-        );
+        $activityData = [
+            'old' => $oldData,
+            'new' => $product->only([
+                'name',
+                'category_id',
+                'price',
+                'stock',
+                'is_active',
+            ]),
+            'price_change' => $priceChanged ? [
+                'before' => $oldPrice,
+                'after' => $newPrice,
+                'difference' => $newPrice - $oldPrice,
+            ] : null,
+        ];
+
+        // Resolve dynamically so a missing optional service does not cause a
+        // class-resolution error, while retaining activity logging when present.
+        if (class_exists('App\\Services\\ActivityLogger')) {
+            app('App\\Services\\ActivityLogger')->log(
+                'updated',
+                'Produk',
+                $description,
+                $product,
+                $activityData
+            );
+        } else {
+            logger()->info($description, $activityData);
+        }
 
         return redirect()
             ->route('admin.products.index')

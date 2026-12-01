@@ -4,7 +4,6 @@ namespace App\Http\Controllers;
 
 use App\Models\Order;
 use App\Models\Product;
-use App\Models\ProductVariant;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -32,7 +31,12 @@ class CheckoutController extends Controller
             foreach ($validated['items'] as $item) {
                 $product = Product::query()
                     ->where('is_active', true)
-                    ->with(['variantTypes.variants', 'currentDiscounts'])
+                    ->with([
+                        'variantTypes.variants',
+                        'skus.options.variantType',
+                        'skus.options.variant',
+                        'currentDiscounts.sizeVariants',
+                    ])
                     ->find($item['productId']);
 
                 if (! $product) {
@@ -43,9 +47,18 @@ class CheckoutController extends Controller
 
                 $selectedVariants = $item['variants'] ?? [];
                 $variantLabels = [];
-                $price = (int) round((float) $product->price);
+                $variantTypes = $product->variantTypes;
 
-                foreach ($product->variantTypes as $type) {
+                // Pastikan pilihan varian yang dikirim sesuai dengan tipe varian produk.
+                if (count($selectedVariants) !== $variantTypes->count()) {
+                    throw ValidationException::withMessages([
+                        'items' => "Silakan pilih seluruh varian untuk produk {$product->name}.",
+                    ]);
+                }
+
+                $normalizedSelections = [];
+
+                foreach ($variantTypes as $type) {
                     $selectedId = $selectedVariants[$type->id] ?? null;
 
                     if (! $selectedId) {
@@ -58,36 +71,65 @@ class CheckoutController extends Controller
 
                     if (! $variant || ! $variant->is_active) {
                         throw ValidationException::withMessages([
-                            'items' => "Varian produk {$product->name} tidak valid atau sudah tidak tersedia.",
+                            'items' => "Varian {$type->name} pada produk {$product->name} tidak valid atau sudah tidak tersedia.",
                         ]);
                     }
 
+                    $normalizedSelections[(int) $type->id] = (int) $variant->id;
                     $variantLabels[] = $type->name . ': ' . $variant->name;
-
-                    if ($type->affects_price) {
-                        $price = (int) ($variant->price ?? 0);
-
-                        if ($price <= 0) {
-                            $price = (int) round((float) $product->price);
-                        }
-                    }
                 }
 
+                // Cari SKU aktif yang memiliki kombinasi varian persis seperti pilihan pelanggan.
+                $sku = $product->skus
+                    ->where('is_active', true)
+                    ->first(function ($candidate) use ($normalizedSelections) {
+                        if ($candidate->options->count() !== count($normalizedSelections)) {
+                            return false;
+                        }
+
+                        foreach ($normalizedSelections as $typeId => $variantId) {
+                            $matches = $candidate->options->contains(
+                                fn ($option) =>
+                                    (int) $option->variant_type_id === $typeId
+                                    && (int) $option->product_variant_id === $variantId
+                            );
+
+                            if (! $matches) {
+                                return false;
+                            }
+                        }
+
+                        return true;
+                    });
+
+                if (! $sku) {
+                    throw ValidationException::withMessages([
+                        'items' => "Kombinasi varian produk {$product->name} tidak tersedia.",
+                    ]);
+                }
+
+                // Pemeriksaan tambahan: seluruh opsi pada SKU harus masih memiliki
+                // relasi varian yang valid dan berstatus aktif.
+                $hasUnavailableOption = $sku->options->contains(function ($option) {
+                    return ! $option->variant
+                        || ! $option->variant->is_active
+                        || ! $option->variantType;
+                });
+
+                if ($hasUnavailableOption) {
+                    throw ValidationException::withMessages([
+                        'items' => "Salah satu varian produk {$product->name} sudah tidak tersedia. Silakan perbarui keranjang.",
+                    ]);
+                }
+
+                // Harga dasar selalu berasal dari SKU, bukan products.price atau variants.price.
+                $price = (int) $sku->price;
+
+                // Diskon hanya diterapkan jika SKU terpilih memenuhi aturan promo ukuran.
                 $discount = $product->currentDiscount;
 
-                if ($discount) {
-                    if ($discount->discount_type === 'percentage') {
-                        $discountAmount = (int) round(
-                            $price * ((float) $discount->discount_value / 100)
-                        );
-                    } else {
-                        $discountAmount = min(
-                            $price,
-                            (int) $discount->discount_value
-                        );
-                    }
-
-                    $price = max(0, $price - $discountAmount);
+                if ($discount && $discount->appliesToSku($sku)) {
+                    $price = $discount->discountedPriceForSku($sku);
                 }
 
                 $quantity = (int) $item['quantity'];
@@ -105,7 +147,7 @@ class CheckoutController extends Controller
                 ];
             }
 
-            // Buat pesanan terlebih dahulu menggunakan nomor sementara
+            // Buat pesanan terlebih dahulu menggunakan nomor sementara.
             $order = Order::create([
                 'order_number' => 'TEMP-' . Str::uuid(),
                 'customer_name' => $validated['name'],
@@ -115,18 +157,17 @@ class CheckoutController extends Controller
                 'status' => 'Menunggu Konfirmasi',
             ]);
 
-            // Bentuk nomor pesanan berdasarkan ID database
+            // Bentuk nomor pesanan berdasarkan ID database.
             $orderNumber = 'LM-' . now()->format('Ymd') . '-' .
                 str_pad((string) $order->id, 4, '0', STR_PAD_LEFT);
 
-            // Perbarui nomor pesanan
             $order->update([
                 'order_number' => $orderNumber,
             ]);
 
             $order->items()->createMany($orderItems);
 
-            // Catat status awal pesanan
+            // Catat status awal pesanan.
             $order->statusHistories()->create([
                 'user_id' => null,
                 'old_status' => null,

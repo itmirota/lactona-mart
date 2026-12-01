@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\Product;
+use App\Models\ProductDiscount;
+use App\Models\ProductSku;
 use App\Models\ProductVariant;
 use App\Models\ProductVariantType;
 use Illuminate\Contracts\View\View;
@@ -12,10 +14,9 @@ use Illuminate\Support\Facades\Storage;
 
 class StorefrontController extends Controller
 {
-
     public function home(): View
     {
-        $products = Product::with(['category', 'currentDiscounts'])
+        $products = Product::with(['category', 'currentDiscounts.sizeVariants'])
             ->where('is_active', true)
             ->latest()
             ->take(4)
@@ -26,7 +27,7 @@ class StorefrontController extends Controller
 
     public function products(): View
     {
-        $products = Product::with(['category', 'currentDiscounts'])
+        $products = Product::with(['category', 'currentDiscounts.sizeVariants'])
             ->where('is_active', true)
             ->latest()
             ->paginate(12);
@@ -37,22 +38,61 @@ class StorefrontController extends Controller
     public function cartProducts(): JsonResponse
     {
         $products = Product::with([
-            'currentDiscounts',
+            'currentDiscounts.sizeVariants',
             'variantTypes.variants' => fn (Builder $query) => $query->where('is_active', true),
+            'skus.options.variantType',
+            'skus.options.variant',
         ])
             ->latest()
             ->get();
 
         $cartProducts = $products->map(function (Product $product): array {
+            /** @var ProductDiscount|null $discount */
+            $discount = $product->currentDiscount;
+
+            $skus = $product->skus
+                ->where('is_active', true)
+                ->map(function (ProductSku $sku) use ($discount): array {
+                    $applies = $discount !== null && $discount->appliesToSku($sku);
+
+                    return [
+                        'id' => $sku->id,
+                        'sku' => $sku->sku,
+                        'price' => (int) $sku->price,
+                        'stock' => (int) $sku->stock,
+                        'isActive' => (bool) $sku->is_active,
+                        'discount' => $applies ? [
+                            'promotion_name' => $discount->promotion_name,
+                            'description' => $discount->description,
+                            'type' => $discount->discount_type,
+                            'value' => (float) $discount->discount_value,
+                        ] : null,
+                        'discountedPrice' => $applies
+                            ? $discount->discountedPriceForSku($sku)
+                            : (int) $sku->price,
+                        'options' => $sku->options->map(fn ($option): array => [
+                            'variantTypeId' => $option->variant_type_id,
+                            'variantId' => $option->product_variant_id,
+                            'typeName' => $option->variantType?->name,
+                            'name' => $option->variant?->name,
+                        ])->values()->all(),
+                    ];
+                })
+                ->values()
+                ->all();
+
+            // Jangan kirim diskon produk secara global jika promo hanya berlaku pada ukuran tertentu.
+            $hasSizeRestriction = $discount?->hasSizeRestrictionForProduct((int) $product->id) ?? false;
+
             return [
                 'id' => $product->id,
                 'name' => $product->name,
                 'image' => $product->image_url,
                 'price' => (int) round((float) $product->price),
-                'discount' => [
-                    'type' => $product->currentDiscount?->discount_type,
-                    'value' => (float) ($product->currentDiscount?->discount_value ?? 0),
-                ],
+                'discount' => $discount && ! $hasSizeRestriction ? [
+                    'type' => $discount->discount_type,
+                    'value' => (float) $discount->discount_value,
+                ] : null,
                 'variantTypes' => $product->variantTypes
                     ->map(function (ProductVariantType $type): array {
                         return [
@@ -65,9 +105,7 @@ class StorefrontController extends Controller
                                         'id' => $variant->id,
                                         'name' => $variant->name,
                                         'price' => (int) $variant->price,
-                                        'image' => $variant->image
-                                            ? Storage::url($variant->image)
-                                            : null,
+                                        'image' => $variant->image ? Storage::url($variant->image) : null,
                                     ];
                                 })
                                 ->values()
@@ -77,6 +115,7 @@ class StorefrontController extends Controller
                     ->filter(fn (array $type): bool => $type['variants'] !== [])
                     ->values()
                     ->all(),
+                'skus' => $skus,
             ];
         });
 
@@ -89,8 +128,10 @@ class StorefrontController extends Controller
             $product = Product::where('is_active', true)
                 ->with([
                     'category',
-                    'currentDiscounts',
+                    'currentDiscounts.sizeVariants',
                     'variantTypes.variants',
+                    'skus.options.variantType',
+                    'skus.options.variant',
                 ])
                 ->first();
 
@@ -98,13 +139,14 @@ class StorefrontController extends Controller
                 abort(404);
             }
         } else {
-            // Produk nonaktif tidak boleh diakses pengunjung.
             abort_unless($product->is_active, 404);
 
             $product->loadMissing([
                 'category',
-                'currentDiscounts',
+                'currentDiscounts.sizeVariants',
                 'variantTypes.variants',
+                'skus.options.variantType',
+                'skus.options.variant',
             ]);
         }
 

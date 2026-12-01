@@ -32,4 +32,9 @@ class ProductVariantType extends Model
         return $this->hasMany(ProductVariant::class, 'variant_type_id')
             ->orderBy('sort_order');
     }
+
+    public function skuOptions(): HasMany
+    {
+        return $this->hasMany(ProductSkuOption::class);
+    }
 }

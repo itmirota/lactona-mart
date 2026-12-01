@@ -199,6 +199,12 @@ class Product extends Model
             ->orderBy('sort_order');
     }
 
+    public function skus(): HasMany
+    {
+        return $this->hasMany(ProductSku::class)
+            ->orderBy('sort_order');
+    }
+
     public function images(): HasMany
     {
         return $this->hasMany(ProductImage::class)

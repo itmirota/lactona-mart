@@ -22,9 +22,6 @@ class ProductDiscount extends Model
         'is_active',
     ];
 
-    /**
-     * @return array<string, string>
-     */
     protected function casts(): array
     {
         return [
@@ -39,6 +36,78 @@ class ProductDiscount extends Model
     {
         return $this->belongsToMany(Product::class, 'discount_product', 'discount_id', 'product_id')
             ->withTimestamps();
+    }
+
+    /**
+     * Ukuran yang secara khusus dipilih untuk setiap produk dalam promo.
+     * Tidak adanya baris untuk suatu produk berarti seluruh SKU produk tersebut ikut promo.
+     */
+    public function sizeVariants(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            ProductVariant::class,
+            'discount_product_variants',
+            'discount_id',
+            'product_variant_id'
+        )->withPivot('product_id')->withTimestamps();
+    }
+
+    public function hasSizeRestrictionForProduct(int $productId): bool
+    {
+        $variants = $this->relationLoaded('sizeVariants')
+            ? $this->getRelation('sizeVariants')
+            : $this->sizeVariants()->get();
+
+        return $variants->contains(
+            fn (ProductVariant $variant): bool => (int) $variant->pivot->product_id === $productId
+        );
+    }
+
+    public function appliesToSku(ProductSku $sku): bool
+    {
+        $variants = $this->relationLoaded('sizeVariants')
+            ? $this->getRelation('sizeVariants')
+            : $this->sizeVariants()->get();
+
+        $selectedSizeIds = $variants
+            ->filter(fn (ProductVariant $variant): bool => (int) $variant->pivot->product_id === (int) $sku->product_id)
+            ->modelKeys();
+
+        // Tidak ada ukuran yang dipilih untuk produk ini: promo berlaku ke semua SKU.
+        if ($selectedSizeIds === []) {
+            return true;
+        }
+
+        $sku->loadMissing('options.variantType');
+
+        return $sku->options->contains(function (ProductSkuOption $option) use ($selectedSizeIds): bool {
+            return mb_strtolower(trim((string) $option->variantType?->name)) === 'ukuran'
+                && in_array((int) $option->product_variant_id, $selectedSizeIds, true);
+        });
+    }
+
+    public function discountedPriceForAmount(int|float $price): int
+    {
+        $price = max(0, (int) round($price));
+
+        $amount = $this->discount_type === 'percentage'
+            ? (int) round($price * ((float) $this->discount_value / 100))
+            : min($price, (int) $this->discount_value);
+
+        return max(0, $price - $amount);
+    }
+
+    public function discountedPriceForSku(ProductSku $sku): int
+    {
+        return $this->discountedPriceForAmount($sku->price);
+    }
+
+    /**
+     * Dipertahankan untuk kompatibilitas tampilan lama yang masih memakai harga produk.
+     */
+    public function discountedPriceFor(Product $product): int
+    {
+        return $this->discountedPriceForAmount($product->price);
     }
 
     public function getStatusAttribute(): string
@@ -56,15 +125,5 @@ class ProductDiscount extends Model
         }
 
         return 'Aktif';
-    }
-
-    public function discountedPriceFor(Product $product): int
-    {
-        $price = (int) round((float) $product->price);
-        $amount = $this->discount_type === 'percentage'
-            ? (int) round($price * ((float) $this->discount_value / 100))
-            : min($price, (int) $this->discount_value);
-
-        return max(0, $price - $amount);
     }
 }

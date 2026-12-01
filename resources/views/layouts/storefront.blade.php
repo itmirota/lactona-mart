@@ -263,7 +263,28 @@
                                                 <h3 class="truncate text-sm font-semibold text-gray-900" x-text="item.name"></h3>
                                                 <p x-show="item.variantLabel" x-text="item.variantLabel" class="mt-1 text-xs text-gray-500"></p>
                                                 <p class="mt-2 text-sm font-semibold text-gray-800">
-                                                    Rp <span x-text="$store.cart.formatPrice(item.unitPrice)"></span>
+                                                    <template x-if="item.discount && item.originalPrice > item.unitPrice">
+                                                        <span class="mb-1 flex flex-wrap items-center gap-2">
+                                                            <span
+                                                                class="text-xs font-medium text-gray-400 line-through"
+                                                                x-text="'Rp ' + $store.cart.formatPrice(item.originalPrice)"
+                                                            ></span>
+                                                            <span
+                                                                class="rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-semibold text-rose-700"
+                                                                x-text="$store.cart.discountLabel(item.discount)"
+                                                            ></span>
+                                                        </span>
+                                                    </template>
+                                                    <span
+                                                        class="block"
+                                                        :class="item.discount && item.originalPrice > item.unitPrice ? 'text-rose-700' : 'text-gray-800'"
+                                                        x-text="'Rp ' + $store.cart.formatPrice(item.unitPrice)"
+                                                    ></span>
+                                                    <span
+                                                        x-show="item.discount && item.originalPrice > item.unitPrice"
+                                                        class="mt-1 block text-[11px] font-medium text-emerald-700"
+                                                        x-text="'Hemat Rp ' + $store.cart.formatPrice(item.originalPrice - item.unitPrice)"
+                                                    ></span>
                                                 </p>
                                             </div>
                                             <button
@@ -294,7 +315,16 @@
                                                 >+</button>
                                             </div>
                                             <p class="text-sm font-semibold text-gray-900">
-                                                Rp <span x-text="$store.cart.formatPrice(item.unitPrice * item.quantity)"></span>
+                                                <template x-if="item.discount && item.originalPrice > item.unitPrice">
+                                                    <span
+                                                        class="mb-1 block text-xs font-medium text-gray-400 line-through"
+                                                        x-text="'Rp ' + $store.cart.formatPrice(item.originalPrice * item.quantity)"
+                                                    ></span>
+                                                </template>
+                                                <span
+                                                    :class="item.discount && item.originalPrice > item.unitPrice ? 'text-rose-700' : 'text-gray-900'"
+                                                    x-text="'Rp ' + $store.cart.formatPrice(item.unitPrice * item.quantity)"
+                                                ></span>
                                             </p>
                                         </div>
                                     </div>
@@ -404,7 +434,6 @@
                                                 <div class="min-w-0 flex-1">
                                                     <h4 class="truncate text-sm font-semibold text-gray-900" x-text="product.name"></h4>
                                                     <p class="mt-0.5 text-xs font-semibold text-brand-dark">
-                                                        <span x-show="product.variantTypes.some(type => type.affectsPrice) && !product.variantTypes.some(type => type.affectsPrice && product.selectedVariants[type.id])">Mulai </span>
                                                         Rp <span x-text="$store.cart.formatPrice($store.cart.priceForProduct(product))"></span>
                                                     </p>
                                                 </div>
@@ -430,7 +459,7 @@
                                                                 <template x-for="variant in type.variants" :key="variant.id">
                                                                     <option
                                                                         :value="variant.id"
-                                                                        x-text="variant.name + (type.affectsPrice && Number(variant.price) > 0 ? ' — Rp ' + $store.cart.formatPrice(variant.price) : '')"
+                                                                        x-text="variant.name"
                                                                     ></option>
                                                                 </template>
                                                             </select>

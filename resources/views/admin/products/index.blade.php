@@ -106,6 +106,9 @@
                                     ->where('is_active', true)
                                     ->sum('stock')
                                 : $product->stock;
+                            $totalStock = $product->skus
+                                ->where('is_active', true)
+                                ->sum('stock');
                         @endphp
 
                         @if($totalStock > 0)
