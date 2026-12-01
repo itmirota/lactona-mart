@@ -17,7 +17,9 @@ class Product extends Model
         'price',
         'description',
         'image',
+        'stock',
         'nutrition_facts',
+        'is_active',
     ];
 
     /**
@@ -29,6 +31,7 @@ class Product extends Model
     {
         return [
             'nutrition_facts' => 'array',
+            'is_active' => 'boolean',
         ];
     }
 
@@ -193,6 +196,12 @@ class Product extends Model
     public function variantTypes(): HasMany
     {
         return $this->hasMany(ProductVariantType::class)
+            ->orderBy('sort_order');
+    }
+
+    public function skus(): HasMany
+    {
+        return $this->hasMany(ProductSku::class)
             ->orderBy('sort_order');
     }
 

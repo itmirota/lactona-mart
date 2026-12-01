@@ -63,7 +63,7 @@ class ProductControllerTest extends TestCase
         $product = Product::query()->where('name', 'Nutrition Product')->firstOrFail();
         $this->assertSame($nutritionFacts, $product->nutrition_facts);
 
-        $this->get(route('products.detail', $product))
+        $this->get(route('detail', $product))
             ->assertOk()
             ->assertSee('Protein')
             ->assertSee('8 g')

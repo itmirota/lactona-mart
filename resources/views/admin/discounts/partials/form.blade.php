@@ -1,6 +1,18 @@
 @php
     $selectedProductIds = collect(old('product_ids', $discount?->products?->modelKeys() ?? []))
         ->map(fn ($id) => (string) $id);
+
+    $savedProductSizes = $discount
+        ? $discount->sizeVariants->groupBy(fn ($variant) => $variant->pivot->product_id)
+            ->map(fn ($variants) => $variants->modelKeys())->all()
+        : [];
+
+    $selectedProductSizes = old('product_sizes', $savedProductSizes);
+
+    $discountValue = old('discount_value', $discount?->discount_value);
+    $discountValue = $discountValue !== null
+        ? rtrim(rtrim(number_format((float) $discountValue, 2, '.', ''), '0'), '.')
+        : '';
 @endphp
 
 <form action="{{ $discount ? route('admin.discounts.update', $discount) : route('admin.discounts.store') }}" method="POST" class="space-y-5">
@@ -44,7 +56,7 @@
     <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
         <div class="mb-5">
             <h2 class="font-semibold text-slate-900">Produk dan potongan</h2>
-            <p class="mt-1 text-sm text-slate-500">Potongan berlaku untuk satu produk. Promo aktif pada produk yang sama tidak boleh memiliki jadwal bertumpuk.</p>
+            <p class="mt-1 text-sm text-slate-500">Pilih produk dan ukuran yang akan didiskon. Promo aktif pada produk yang sama tidak boleh memiliki jadwal bertumpuk.</p>
         </div>
 
         <div class="grid gap-5 sm:grid-cols-2">
@@ -53,21 +65,69 @@
                     <label class="block text-sm font-medium text-slate-700">Produk yang ikut promo <span class="text-rose-600">*</span></label>
                     <span id="selected-product-count" class="text-xs font-semibold text-brand-dark">{{ $selectedProductIds->count() }} produk dipilih</span>
                 </div>
-                <p class="mb-3 text-xs text-slate-500">Pilih satu atau beberapa produk. Promo dan jadwal yang sama akan diterapkan ke seluruh produk terpilih.</p>
-                <div class="grid max-h-72 gap-2 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-2">
+                <p class="mb-3 text-xs text-slate-500">
+                    Pilih produk, lalu tentukan ukuran yang mendapat diskon. Jika ukuran tidak dicentang, promo berlaku untuk semua ukuran produk tersebut.
+                </p>
+
+                <div class="max-h-[34rem] space-y-3 overflow-y-auto rounded-xl border border-slate-200 bg-slate-50 p-3">
                     @forelse ($products as $product)
-                        <label class="flex cursor-pointer items-start gap-3 rounded-lg border border-slate-200 bg-white p-3 transition hover:border-brand-dark/40 hover:bg-brand-light/30">
-                            <input class="discount-product-checkbox mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-dark focus:ring-brand-dark" type="checkbox" name="product_ids[]" value="{{ $product->id }}" data-price="{{ (int) round((float) $product->price) }}" data-product-name="{{ $product->name }}" @checked($selectedProductIds->contains((string) $product->id))>
-                            <span class="min-w-0">
-                                <span class="block text-sm font-medium text-slate-800">{{ $product->name }}</span>
-                                <span class="mt-1 block text-xs text-slate-500">Harga Rp {{ number_format($product->price, 0, ',', '.') }}</span>
-                            </span>
-                        </label>
+                        @php
+                            $sizeType = $product->variantTypes->first(
+                                fn ($type) => mb_strtolower(trim($type->name)) === 'ukuran'
+                            );
+                            $sizeVariants = $sizeType?->variants ?? collect();
+                            $isProductSelected = $selectedProductIds->contains((string) $product->id);
+                            $checkedSizeIds = collect($selectedProductSizes[$product->id] ?? [])
+                                ->map(fn ($id) => (string) $id);
+                        @endphp
+
+                        <div class="discount-product-card rounded-xl border border-slate-200 bg-white p-3 transition"
+                            data-product-card="{{ $product->id }}">
+                            <label class="flex cursor-pointer items-start gap-3">
+                                <input
+                                    class="discount-product-checkbox mt-0.5 h-4 w-4 rounded border-slate-300 text-brand-dark focus:ring-brand-dark"
+                                    type="checkbox"
+                                    name="product_ids[]"
+                                    value="{{ $product->id }}"
+                                    @checked($isProductSelected)
+                                >
+                                <span class="min-w-0">
+                                    <span class="block text-sm font-semibold text-slate-800">{{ $product->name }}</span>
+                                    <span class="mt-1 block text-xs text-slate-500">Harga mulai Rp {{ number_format((int) ($product->skus->min('price') ?? $product->price), 0, ',', '.') }}</span>
+                                </span>
+                            </label>
+
+                            <div class="discount-size-panel {{ $isProductSelected ? '' : 'hidden' }} mt-3 border-t border-slate-100 pt-3 pl-7">
+                                @if ($sizeVariants->isNotEmpty())
+                                    <p class="mb-2 text-xs font-semibold text-slate-600">Pilih ukuran yang mendapat diskon:</p>
+                                    <div class="flex flex-wrap gap-2">
+                                        @foreach ($sizeVariants as $variant)
+                                            <label class="inline-flex cursor-pointer items-center gap-2 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs text-slate-700 hover:border-brand-dark/40">
+                                                <input
+                                                    type="checkbox"
+                                                    name="product_sizes[{{ $product->id }}][]"
+                                                    value="{{ $variant->id }}"
+                                                    class="discount-size-checkbox h-3.5 w-3.5 rounded border-slate-300 text-brand-dark focus:ring-brand-dark"
+                                                    @disabled(! $isProductSelected)
+                                                    @checked($checkedSizeIds->contains((string) $variant->id))
+                                                >
+                                                {{ $variant->name }}
+                                            </label>
+                                        @endforeach
+                                    </div>
+                                    <p class="mt-2 text-xs text-slate-400">Jika semua ukuran dibiarkan tidak dicentang, seluruh ukuran akan mengikuti promo.</p>
+                                    @error("product_sizes.{$product->id}") <p class="mt-1.5 text-xs text-rose-600">{{ $message }}</p> @enderror
+                                @else
+                                    <p class="text-xs text-slate-500">Produk ini tidak memiliki variasi Ukuran. Promo berlaku untuk seluruh SKU produk.</p>
+                                @endif
+                            </div>
+                        </div>
                     @empty
-                        <p class="sm:col-span-2 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Belum ada produk. Tambahkan produk terlebih dahulu sebelum membuat promo.</p>
+                        <p class="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">Belum ada produk. Tambahkan produk terlebih dahulu sebelum membuat promo.</p>
                     @endforelse
                 </div>
                 @error('product_ids') <p class="mt-1.5 text-xs text-rose-600">{{ $message }}</p> @enderror
+                @error('product_sizes') <p class="mt-1.5 text-xs text-rose-600">{{ $message }}</p> @enderror
             </div>
 
             <div>
@@ -82,7 +142,7 @@
             <div>
                 <label for="discount_value" class="mb-1.5 block text-sm font-medium text-slate-700">Nilai potongan <span class="text-rose-600">*</span></label>
                 <div class="flex overflow-hidden rounded-lg border border-slate-300 focus-within:border-brand-dark focus-within:ring-2 focus-within:ring-brand-dark/10">
-                    <input id="discount_value" name="discount_value" type="number" required min="0.01" step="0.01" value="{{ old('discount_value', $discount?->discount_value) }}" class="min-w-0 flex-1 border-0 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:ring-0">
+                    <input id="discount_value" name="discount_value" type="number" required min="0.01" step="0.01" value="{{ $discountValue }}" class="min-w-0 flex-1 border-0 px-3.5 py-2.5 text-sm text-slate-900 outline-none focus:ring-0">
                     <span id="discount-unit" class="flex min-w-12 items-center justify-center border-l border-slate-200 bg-slate-50 px-3 text-sm font-medium text-slate-500">%</span>
                 </div>
                 <p id="discount-help" class="mt-1.5 text-xs text-slate-500">Masukkan persentase antara 0 sampai 100.</p>
@@ -141,31 +201,41 @@
         const unit = document.getElementById('discount-unit');
         const help = document.getElementById('discount-help');
 
-        if (!typeInput || !valueInput || productCheckboxes.length === 0) return;
+        if (!typeInput || !valueInput) return;
+
+        const updateProducts = () => {
+            const selectedProducts = productCheckboxes.filter((checkbox) => checkbox.checked);
+
+            selectedCount.textContent = `${selectedProducts.length} produk dipilih`;
+
+            document.querySelectorAll('.discount-product-card').forEach((card) => {
+                const checkbox = card.querySelector('.discount-product-checkbox');
+                const panel = card.querySelector('.discount-size-panel');
+                if (panel) {
+                    panel.classList.toggle('hidden', !checkbox.checked);
+                    panel.querySelectorAll('.discount-size-checkbox').forEach((sizeCheckbox) => {
+                        sizeCheckbox.disabled = !checkbox.checked;
+                    });
+                }
+            });
+        };
 
         const updateDiscountInput = () => {
             const isPercentage = typeInput.value === 'percentage';
-            const selectedProducts = productCheckboxes.filter((checkbox) => checkbox.checked);
-            const cheapestProduct = selectedProducts.reduce((cheapest, checkbox) => {
-                return !cheapest || Number(checkbox.dataset.price) < Number(cheapest.dataset.price) ? checkbox : cheapest;
-            }, null);
-            const productPrice = cheapestProduct?.dataset.price ?? '';
-
-            selectedCount.textContent = `${selectedProducts.length} produk dipilih`;
 
             unit.textContent = isPercentage ? '%' : 'Rp';
             valueInput.step = isPercentage ? '0.01' : '1';
             valueInput.min = isPercentage ? '0.01' : '1';
-            valueInput.max = isPercentage ? '100' : productPrice;
+            valueInput.removeAttribute('max');
             help.textContent = isPercentage
                 ? 'Masukkan persentase lebih dari 0 sampai dengan 100.'
-                : productPrice
-                    ? `Maksimal Rp ${new Intl.NumberFormat('id-ID').format(productPrice)}, mengikuti harga produk termurah (${cheapestProduct.dataset.productName}).`
-                    : 'Pilih minimal satu produk untuk melihat batas potongan.';
+                : 'Potongan nominal akan divalidasi berdasarkan harga SKU termurah yang terkena promo.';
         };
 
+        productCheckboxes.forEach((checkbox) => checkbox.addEventListener('change', updateProducts));
         typeInput.addEventListener('change', updateDiscountInput);
-        productCheckboxes.forEach((checkbox) => checkbox.addEventListener('change', updateDiscountInput));
+
+        updateProducts();
         updateDiscountInput();
     })();
 </script>

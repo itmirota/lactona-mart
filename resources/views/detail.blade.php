@@ -12,11 +12,11 @@
                 'name' => $type->name,
                 'affects_price' => (bool) $type->affects_price,
                 'variants' => $type->variants
-                    ->where('is_active', true)
                     ->map(function ($variant) {
                         return [
                             'id' => $variant->id,
                             'name' => $variant->name,
+                            'is_active' => (bool) $variant->is_active,
                             'price' => $variant->price,
                             'image' => $variant->image
                                 ? \Illuminate\Support\Facades\Storage::url($variant->image)
@@ -32,13 +32,77 @@
         ->all();
 
     $activeDiscount = $product?->currentDiscount;
+    $hasSizeRestriction = $activeDiscount?->hasSizeRestrictionForProduct((int) $product?->id) ?? false;
 
+    // Diskon global hanya dikirim jika promo berlaku untuk seluruh SKU produk.
     $discountData = [
-        'promotion_name' => $activeDiscount?->promotion_name,
-        'description' => $activeDiscount?->description,
-        'type' => $activeDiscount?->discount_type,
-        'value' => (float) ($activeDiscount?->discount_value ?? 0),
+        'promotion_name' => $activeDiscount && ! $hasSizeRestriction ? $activeDiscount->promotion_name : null,
+        'description' => $activeDiscount && ! $hasSizeRestriction ? $activeDiscount->description : null,
+        'type' => $activeDiscount && ! $hasSizeRestriction ? $activeDiscount->discount_type : null,
+        'value' => $activeDiscount && ! $hasSizeRestriction ? (float) $activeDiscount->discount_value : 0,
     ];
+
+    // Hanya kirim SKU aktif yang seluruh pilihan variannya juga masih aktif.
+    // Ini mencegah SKU lama tetap dapat dipilih ketika salah satu ukuran dinonaktifkan.
+    $activeVariantIdsByType = collect($variantData)
+        ->mapWithKeys(fn ($type) => [
+            (string) $type['id'] => collect($type['variants'])
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->all(),
+        ])
+        ->all();
+
+    $skuData = $product?->skus
+        ->filter(function ($sku) use ($activeVariantIdsByType, $variantData) {
+            if (! $sku->is_active) {
+                return false;
+            }
+
+            $options = $sku->options;
+
+            // SKU wajib memiliki satu opsi untuk setiap jenis varian.
+            if ($options->count() !== count($variantData)) {
+                return false;
+            }
+
+            return $options->every(function ($option) use ($activeVariantIdsByType) {
+                $typeId = (string) $option->variant_type_id;
+                $variantId = (int) $option->product_variant_id;
+
+                return isset($activeVariantIdsByType[$typeId])
+                    && in_array($variantId, $activeVariantIdsByType[$typeId], true);
+            });
+        })
+        ->map(function ($sku) use ($activeDiscount) {
+            $skuHasDiscount = $activeDiscount !== null
+                && $activeDiscount->appliesToSku($sku);
+
+            return [
+                'id' => $sku->id,
+                'sku' => $sku->sku,
+                'price' => (int) $sku->price,
+                'discounted_price' => $skuHasDiscount
+                    ? $activeDiscount->discountedPriceForSku($sku)
+                    : (int) $sku->price,
+                'discount' => $skuHasDiscount ? [
+                    'promotion_name' => $activeDiscount->promotion_name,
+                    'description' => $activeDiscount->description,
+                    'type' => $activeDiscount->discount_type,
+                    'value' => (float) $activeDiscount->discount_value,
+                ] : null,
+                'stock' => (int) $sku->stock,
+                'options' => $sku->options
+                    ->mapWithKeys(fn ($option) => [
+                        (string) $option->variant_type_id =>
+                            (int) $option->product_variant_id,
+                    ])
+                    ->all(),
+            ];
+        })
+        ->values()
+        ->all() ?? [];
+
 
     // Daftar gambar produk: gambar utama + gambar tambahan
     $productImages = collect();
@@ -87,6 +151,7 @@
             productId: @js($product?->id),
             productName: @js($product?->name ?? 'Lactona Ibu'),
             variantTypes: @js($variantData),
+            skus: @js($skuData),
             discount: @js($discountData),
             cartMessage: '',
 
@@ -101,9 +166,15 @@
             lensZoom: 1.5,
 
             init() {
-                this.selectedVariants = {};
+                const cheapestSku = [...this.skus]
+                    .sort((a, b) => Number(a.price) - Number(b.price))[0];
+
+                this.selectedVariants = cheapestSku
+                    ? { ...cheapestSku.options }
+                    : {};
 
                 this.mainImage = this.selectedProductImage;
+                this.updateSelection();
             },
 
             getSelectedVariant(type) {
@@ -118,43 +189,53 @@
                 ) ?? null;
             },
 
-            get selectedBasePrice() {
-                const priceType = this.variantTypes.find(
-                    type => type.affects_price
+            isVariantAvailable(typeId, variantId) {
+                // Varian tersedia jika ada SKU aktif yang cocok dengan pilihan varian lainnya.
+                return this.skus.some(sku =>
+                    String(sku.options?.[typeId]) === String(variantId)
+                    && this.variantTypes.every(type => {
+                        if (String(type.id) === String(typeId)) return true;
+                        const selectedId = this.selectedVariants[type.id];
+                        return !selectedId || String(sku.options?.[type.id]) === String(selectedId);
+                    })
                 );
+            },
 
-                if (!priceType) {
-                    return this.basePrice;
+            get selectedSku() {
+                if (!this.skus.length) {
+                    return null;
                 }
 
-                const selected = this.getSelectedVariant(priceType);
+                return this.skus.find(sku =>
+                    this.variantTypes.every(type =>
+                        String(sku.options?.[type.id]) ===
+                        String(this.selectedVariants[type.id])
+                    )
+                ) ?? null;
+            },
 
-                if (selected && Number(selected.price) > 0) {
-                    return Number(selected.price);
-                }
+            get selectedBasePrice() {
+                return this.selectedSku
+                    ? Number(this.selectedSku.price)
+                    : this.basePrice;
+            },
 
-                return this.basePrice;
+            get selectedDiscount() {
+                return this.selectedSku?.discount ?? this.discount;
             },
 
             get finalPrice() {
-                const price = this.selectedBasePrice;
-                const value = Number(this.discount.value || 0);
-
-                if (this.discount.type === 'percentage') {
-                    return Math.max(0, price - (price * value / 100));
+                if (this.selectedSku) {
+                    return Number(this.selectedSku.discounted_price ?? this.selectedSku.price);
                 }
 
-                if (this.discount.type === 'fixed') {
-                    return Math.max(0, price - value);
-                }
-
-                return price;
+                return this.selectedBasePrice;
             },
 
             get hasDiscount() {
                 return (
-                    ['percentage', 'fixed'].includes(this.discount.type)
-                    && Number(this.discount.value) > 0
+                    ['percentage', 'fixed'].includes(this.selectedDiscount.type)
+                    && Number(this.selectedDiscount.value) > 0
                 );
             },
 
@@ -182,6 +263,12 @@
             },
 
             selectVariant(typeId, variantId) {
+                const type = this.variantTypes.find(item => item.id === typeId);
+                const variant = type?.variants.find(item => item.id === variantId);
+
+                // Varian tanpa kombinasi SKU aktif tidak dapat dipilih.
+                if (!variant || !variant.is_active || !this.isVariantAvailable(typeId, variantId)) return;
+
                 this.selectedVariants[typeId] = variantId;
                 this.cartMessage = '';
                 this.updateSelection();
@@ -198,6 +285,18 @@
                     return;
                 }
 
+                const selectedSku = this.selectedSku;
+
+                if (!selectedSku) {
+                    this.cartMessage = 'Kombinasi varian yang dipilih tidak tersedia.';
+                    return;
+                }
+
+                if (Number(selectedSku.stock) <= 0) {
+                    this.cartMessage = 'Stok untuk kombinasi ini sedang habis.';
+                    return;
+                }
+
                 const selectedVariants = this.variantTypes.map(type => {
                     const variant = this.getSelectedVariant(type);
 
@@ -211,9 +310,13 @@
 
                 window.Alpine.store('cart').add({
                     productId: this.productId,
+                    skuId: selectedSku.id,
+                    sku: selectedSku.sku,
                     name: this.productName,
                     image: this.mainImage,
+                    originalPrice: this.selectedBasePrice,
                     unitPrice: this.finalPrice,
+                    discount: this.hasDiscount ? this.selectedDiscount : null,
                     variants: selectedVariants,
                 });
 
@@ -416,8 +519,8 @@
                     x-cloak
                 >
                     <span
-                        x-show="discount.promotion_name"
-                        x-text="discount.promotion_name"
+                        x-show="selectedDiscount.promotion_name"
+                        x-text="selectedDiscount.promotion_name"
                         class="mb-2 inline-flex rounded-full bg-rose-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-rose-700"
                     ></span>
 
@@ -445,8 +548,8 @@
                 </div>
 
                 <p
-                    x-show="hasDiscount && discount.description"
-                    x-text="discount.description"
+                    x-show="hasDiscount && selectedDiscount.description"
+                    x-text="selectedDiscount.description"
                     class="mt-2 max-w-xl text-sm leading-relaxed text-gray-500"
                 ></p>
             </div>
@@ -489,16 +592,35 @@
                                 <button
                                     type="button"
                                     @click="selectVariant(type.id, variant.id)"
-                                    :class="selectedVariants[type.id] == variant.id
-                                        ? 'border-brand-dark bg-brand-dark text-white'
-                                        : 'border-gray-300 hover:border-brand-dark hover:bg-gray-50'"
+                                    :disabled="!variant.is_active || !isVariantAvailable(type.id, variant.id)"
+                                    :class="(!variant.is_active || !isVariantAvailable(type.id, variant.id))
+                                        ? 'border-gray-200 bg-gray-100 text-gray-400 cursor-not-allowed opacity-70 line-through'
+                                        : (selectedVariants[type.id] == variant.id
+                                            ? 'border-brand-dark bg-brand-dark text-white'
+                                            : 'border-gray-300 text-gray-700 hover:border-brand-dark hover:bg-gray-50')"
                                     class="border px-4 py-3 text-sm font-medium rounded transition-colors"
+                                    :title="(!variant.is_active || !isVariantAvailable(type.id, variant.id)) ? 'Kombinasi varian tidak tersedia' : variant.name"
                                     x-text="variant.name"
                                 ></button>
                             </template>
                         </div>
                     </div>
                 </template>
+
+                <!-- Informasi stok sesuai kombinasi SKU yang dipilih -->
+                <div class="mt-2 text-sm">
+                    <template x-if="selectedSku">
+                        <p :class="Number(selectedSku.stock) > 0 ? 'text-gray-600' : 'font-medium text-rose-600'">
+                            <span class="font-medium">Stok:</span>
+                            <span x-text="Number(selectedSku.stock) > 0
+                                ? Number(selectedSku.stock) + ' tersedia'
+                                : 'Habis'"></span>
+                        </p>
+                    </template>
+                    <template x-if="!selectedSku">
+                        <p class="text-gray-400">Stok akan ditampilkan setelah kombinasi varian tersedia.</p>
+                    </template>
+                </div>
             </div>
 
             <!-- Action Buttons -->

@@ -4,7 +4,7 @@
 @section('page-heading', 'Manajemen Diskon')
 
 @section('content')
-<div class="mx-auto max-w-7xl space-y-6">
+<div class="p-6 space-y-6 bg-white border border-gray-100 rounded-xl shadow-sm">
     <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
             <h1 class="text-2xl font-bold tracking-tight text-slate-900">Promo dan Diskon</h1>
@@ -108,9 +108,64 @@
                             <td class="px-5 py-4">
                                 <p class="mb-1 text-xs font-semibold text-slate-500">{{ $discount->products->count() }} produk</p>
                                 @forelse ($discount->products->take(3) as $product)
-                                    <p class="mt-1 max-w-xs whitespace-normal text-xs leading-relaxed text-slate-700">
-                                        {{ $product->name }}<span class="font-semibold text-emerald-700"> — Rp {{ number_format($discount->discountedPriceFor($product), 0, ',', '.') }}</span>
-                                    </p>
+                                    @php
+                                        $selectedSizes = $discount->sizeVariants->filter(
+                                            fn ($variant) => (int) $variant->pivot->product_id === (int) $product->id
+                                        );
+
+                                        $eligibleSkus = $product->skus
+                                            ->where('is_active', true)
+                                            ->filter(function ($sku) use ($selectedSizes) {
+                                                if ($selectedSizes->isEmpty()) {
+                                                    return true;
+                                                }
+
+                                                return $sku->options->contains(function ($option) use ($selectedSizes) {
+                                                    return mb_strtolower(trim((string) $option->variantType?->name)) === 'ukuran'
+                                                        && $selectedSizes->contains(
+                                                            fn ($variant) => (int) $variant->id === (int) $option->product_variant_id
+                                                        );
+                                                });
+                                            });
+
+                                        $promoPrices = $eligibleSkus->map(
+                                            fn ($sku) => $discount->discountedPriceForSku($sku)
+                                        );
+
+                                        $minimumPromoPrice = $promoPrices->isNotEmpty()
+                                            ? $promoPrices->min()
+                                            : null;
+                                        $maximumPromoPrice = $promoPrices->isNotEmpty()
+                                            ? $promoPrices->max()
+                                            : null;
+                                    @endphp
+
+                                    <div class="mt-2 max-w-xs whitespace-normal text-xs leading-relaxed text-slate-700">
+                                        <p class="font-medium">{{ $product->name }}</p>
+
+                                        @if ($selectedSizes->isNotEmpty())
+                                            <p class="mt-0.5 text-slate-500">
+                                                Ukuran:
+                                                {{ $selectedSizes->pluck('name')->join(', ') }}
+                                            </p>
+                                        @else
+                                            <p class="mt-0.5 text-slate-500">Semua ukuran/varian</p>
+                                        @endif
+
+                                        @if ($minimumPromoPrice !== null)
+                                            <p class="mt-0.5 font-semibold text-emerald-700">
+                                                Harga promo:
+                                                @if ($minimumPromoPrice === $maximumPromoPrice)
+                                                    Rp {{ number_format($minimumPromoPrice, 0, ',', '.') }}
+                                                @else
+                                                    Rp {{ number_format($minimumPromoPrice, 0, ',', '.') }}
+                                                    – Rp {{ number_format($maximumPromoPrice, 0, ',', '.') }}
+                                                @endif
+                                            </p>
+                                        @else
+                                            <p class="mt-0.5 text-amber-700">SKU yang memenuhi promo belum tersedia.</p>
+                                        @endif
+                                    </div>
                                 @empty
                                     <span class="text-slate-400">Belum ada produk</span>
                                 @endforelse

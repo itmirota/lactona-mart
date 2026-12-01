@@ -1,5 +1,3 @@
-
-
 import Alpine from 'alpinejs';
 
 window.Alpine = Alpine;
@@ -111,16 +109,55 @@ Alpine.store('cart', {
 
         if (existingItem) {
             existingItem.quantity += 1;
+            existingItem.originalPrice = Math.max(
+                0,
+                Math.round(Number(product.originalPrice ?? product.unitPrice) || 0)
+            );
+            existingItem.unitPrice = Math.max(
+                0,
+                Math.round(Number(product.unitPrice) || 0)
+            );
+            existingItem.discount = product.discount && Number(product.discount.value) > 0
+                ? {
+                    promotion_name: String(product.discount.promotion_name || ''),
+                    description: String(product.discount.description || ''),
+                    type: String(product.discount.type || ''),
+                    value: Number(product.discount.value) || 0,
+                }
+                : null;
+            existingItem.skuId = product.skuId ? Number(product.skuId) : existingItem.skuId;
+            existingItem.sku = String(product.sku || existingItem.sku || '');
         } else {
             this.items.push({
                 key,
                 productId: String(product.productId),
                 name: String(product.name),
                 image: String(product.image || ''),
+                originalPrice: Math.max(
+                    0,
+                    Math.round(Number(product.originalPrice ?? product.unitPrice) || 0)
+                ),
                 unitPrice: Math.max(0, Math.round(Number(product.unitPrice) || 0)),
-                variantLabel: variants
-                    .map(variant => String(variant.typeName) + ': ' + String(variant.name))
-                    .join(' / '),
+                discount: product.discount && Number(product.discount.value) > 0
+                    ? {
+                        promotion_name: String(product.discount.promotion_name || ''),
+                        description: String(product.discount.description || ''),
+                        type: String(product.discount.type || ''),
+                        value: Number(product.discount.value) || 0,
+                    }
+                    : null,
+                skuId: product.skuId ? Number(product.skuId) : null,
+                sku: String(product.sku || ''),
+                variants: variants.map(variant => ({
+                    typeId: Number(variant.typeId),
+                    variantId: Number(variant.variantId),
+                    typeName: String(variant.typeName),
+                    name: String(variant.name),
+                })),
+
+                variantLabel: variants.map(variant =>
+                    String(variant.typeName) + ': ' + String(variant.name)
+                ).join(' / '),
                 quantity: 1,
             });
         }
@@ -194,11 +231,23 @@ Alpine.store('cart', {
             const products = await response.json();
 
             this.addableProducts = Array.isArray(products)
-                ? products.map(product => ({
-                    ...product,
-                    selectedVariants: {},
-                    variantError: '',
-                }))
+                ? products.map(product => {
+                    const selectedVariants = {};
+
+                    // Pilih SKU aktif dengan harga paling murah sebagai default.
+                    const cheapestSku = [...(product.skus || [])]
+                        .sort((a, b) => Number(a.price) - Number(b.price))[0];
+
+                    if (cheapestSku) {
+                        Object.assign(selectedVariants, cheapestSku.options || {});
+                    }
+
+                    return {
+                        ...product,
+                        selectedVariants,
+                        variantError: '',
+                    };
+                })
                 : [];
             this.productsLoaded = true;
         } catch {
@@ -223,28 +272,23 @@ Alpine.store('cart', {
     },
 
     priceForProduct(product) {
-        let price = Number(product.price) || 0;
-        const priceType = product.variantTypes.find(type => type.affectsPrice);
+        const selectedSku = (product.skus || []).find(sku => (
+            Number(sku.stock) > 0
+            && product.variantTypes.every(type => (
+                String(sku.options?.[type.id]) ===
+                String(product.selectedVariants?.[type.id])
+            ))
+        ));
 
-        if (priceType) {
-            const selectedVariant = priceType.variants.find(variant => (
-                String(variant.id) === String(product.selectedVariants[priceType.id])
-            ));
-
-            if (selectedVariant && Number(selectedVariant.price) > 0) {
-                price = Number(selectedVariant.price);
-            }
+        if (!selectedSku) {
+            return Math.max(0, Math.round(Number(product.price) || 0));
         }
 
-        const discountValue = Number(product.discount?.value) || 0;
-
-        if (product.discount?.type === 'percentage') {
-            price = Math.max(0, price - (price * discountValue / 100));
-        } else if (product.discount?.type === 'fixed') {
-            price = Math.max(0, price - discountValue);
-        }
-
-        return Math.round(price);
+        // Harga diskon sudah dihitung server berdasarkan SKU dan ukuran yang dipilih.
+        return Math.max(
+            0,
+            Math.round(Number(selectedSku.discountedPrice ?? selectedSku.price) || 0)
+        );
     },
 
     quickAddProduct(product) {
@@ -254,7 +298,24 @@ Alpine.store('cart', {
 
         if (missingType) {
             product.variantError = 'Pilih ' + missingType.name + ' terlebih dahulu.';
+            return;
+        }
 
+        // Cari SKU berdasarkan seluruh pilihan varian.
+        const selectedSku = (product.skus || []).find(sku => (
+            product.variantTypes.every(type => (
+                String(sku.options?.[type.id]) ===
+                String(product.selectedVariants[type.id])
+            ))
+        ));
+
+        if (!selectedSku) {
+            product.variantError = 'Kombinasi varian yang dipilih tidak tersedia.';
+            return;
+        }
+
+        if (Number(selectedSku.stock) <= 0) {
+            product.variantError = 'Stok untuk kombinasi ini sedang habis.';
             return;
         }
 
@@ -268,23 +329,30 @@ Alpine.store('cart', {
                 variantId: variant.id,
                 typeName: type.name,
                 name: variant.name,
-                price: variant.price,
+                price: selectedSku.price,
                 image: variant.image,
             };
         });
+
         const imageVariant = selectedVariants.find(variant => variant.image);
 
         this.add({
             productId: product.id,
             name: product.name,
             image: imageVariant?.image || product.image,
-            unitPrice: this.priceForProduct(product),
+            skuId: selectedSku.id,
+            sku: selectedSku.sku,
+            originalPrice: Number(selectedSku.price) || 0,
+            unitPrice: Number(selectedSku.discountedPrice ?? selectedSku.price) || 0,
+            discount: selectedSku.discount || null,
             variants: selectedVariants,
         });
+
         product.variantError = '';
         this.lastAddedProduct = product.name;
 
         window.clearTimeout(this.addedProductTimer);
+
         this.addedProductTimer = window.setTimeout(() => {
             this.lastAddedProduct = '';
             this.addedProductTimer = null;
@@ -335,6 +403,26 @@ Alpine.store('cart', {
         );
     },
 
+    discountLabel(discount) {
+        if (!discount) {
+            return '';
+        }
+
+        if (discount.promotion_name) {
+            return discount.promotion_name;
+        }
+
+        if (discount.type === 'percentage') {
+            return 'Diskon ' + this.formatPrice(discount.value) + '%';
+        }
+
+        if (discount.type === 'fixed') {
+            return 'Diskon Rp ' + this.formatPrice(discount.value);
+        }
+
+        return 'Promo';
+    },
+
     persist() {
         try {
             window.localStorage.setItem('lactona-cart', JSON.stringify(this.items));
@@ -362,7 +450,8 @@ Alpine.store('cart', {
         }
     },
 
-    sendToWhatsapp(form) {
+    
+    async sendToWhatsapp(form) {
         if (this.items.length === 0 || !form.reportValidity()) {
             return;
         }
@@ -374,37 +463,96 @@ Alpine.store('cart', {
         }
 
         if (!adminNumber) {
+            alert('Nomor WhatsApp admin belum tersedia.');
             return;
         }
 
         const formData = new FormData(form);
-        const orderNumber = this.nextOrderNumber();
-        const itemDetails = this.items.map(item => (
-            '- ' + item.name
-            + (item.variantLabel ? ' - ' + item.variantLabel : '')
-            + ' (x' + item.quantity + ') = Rp'
-            + this.formatPrice(item.unitPrice * item.quantity)
-        )).join('\n');
-        const message = [
-            'Halo Admin Lactona Mart, saya ingin memesan barang:',
-            '',
-            '*Nomor Pesanan:* #' + orderNumber,
-            '*Nama:* ' + String(formData.get('name') || '').trim(),
-            '*Alamat:* ' + String(formData.get('address') || '').trim(),
-            '',
-            '*Rincian Pesanan:*',
-            itemDetails,
-            '',
-            '*Total Pembayaran: Rp ' + this.formatPrice(this.subtotal) + '*',
-            '',
-            'Mohon info selanjutnya untuk proses pembayaran. Terima kasih.',
-        ].join('\n');
 
-        window.open(
-            'https://wa.me/' + adminNumber + '?text=' + encodeURIComponent(message),
-            '_blank',
-            'noopener,noreferrer'
-        );
+        // Buka tab terlebih dahulu agar tidak diblokir browser.
+        const whatsappWindow = window.open('about:blank', '_blank');
+
+        if (!whatsappWindow) {
+            alert('Browser memblokir tab WhatsApp. Izinkan pop-up untuk situs ini, lalu coba kembali.');
+            return;
+        }
+
+        whatsappWindow.opener = null;
+
+        const csrfToken = document.querySelector(
+            'meta[name="csrf-token"]'
+        )?.content || '';
+
+        const payload = {
+            name: String(formData.get('name') || '').trim(),
+            phone: String(formData.get('phone') || '').trim(),
+            address: String(formData.get('address') || '').trim(),
+            items: this.items.map(item => ({
+                productId: Number(item.productId),
+                quantity: Number(item.quantity),
+                variants: (Array.isArray(item.variants) ? item.variants : [])
+                    .reduce((result, variant) => {
+                        result[variant.typeId] = variant.variantId;
+                        return result;
+                    }, {}),
+            })),
+        };
+
+        try {
+            const response = await fetch(document.body.dataset.checkoutUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                body: JSON.stringify(payload),
+            });
+
+            const result = await response.json();
+
+            if (!response.ok || !result.success) {
+                throw new Error(
+                    result.message || 'Pesanan gagal disimpan. Silakan coba kembali.'
+                );
+            }
+
+            const itemDetails = this.items.map(item => (
+                '- ' + item.name
+                + (item.variantLabel ? ' - ' + item.variantLabel : '')
+                + ' (x' + item.quantity + ') = Rp'
+                + this.formatPrice(item.unitPrice * item.quantity)
+            )).join('\n');
+
+            const message = [
+                'Halo Admin Lactona Mart, saya ingin memesan barang:',
+                '',
+                '*Nomor Pesanan:* #' + result.order_number,
+                '*Nama:* ' + payload.name,
+                '*Alamat:* ' + payload.address,
+                '',
+                '*Rincian Pesanan:*',
+                itemDetails,
+                '',
+                '*Total Pembayaran: Rp ' + this.formatPrice(result.total_amount) + '*',
+                '',
+                'Mohon info selanjutnya untuk proses pembayaran. Terima kasih.',
+            ].join('\n');
+
+            const whatsappUrl = 'https://wa.me/' + adminNumber
+                + '?text=' + encodeURIComponent(message);
+
+            whatsappWindow.location.href = whatsappUrl;
+
+        } catch (error) {
+            whatsappWindow.close();
+
+            console.error('Checkout error:', error);
+
+            alert(
+                error.message || 'Terjadi kesalahan saat menyimpan pesanan.'
+            );
+        }
     },
 });
 
