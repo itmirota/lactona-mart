@@ -1,23 +1,31 @@
 <?php
 
-use App\Models\CategoryProduct;
-use App\Models\Product;
+use App\Http\Controllers\ActivityLogController;
+use App\Http\Controllers\AdminOrderController;
+use App\Http\Controllers\AdminShippingCourierController;
 use App\Http\Controllers\AdminUserController;
 use App\Http\Controllers\CategoryProductController;
+use App\Http\Controllers\CheckoutController;
 use App\Http\Controllers\ProductController;
 use App\Http\Controllers\ProductDiscountController;
 use App\Http\Controllers\ProfileController;
+use App\Http\Controllers\RajaOngkirShippingController;
 use App\Http\Controllers\StorefrontController;
-use App\Http\Controllers\CheckoutController;
-use App\Http\Controllers\AdminOrderController;
-use App\Http\Controllers\ActivityLogController;
+use App\Models\CategoryProduct;
+use App\Models\Product;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', [StorefrontController::class, 'home'])->name('home');
 Route::get('/produk-kami', [StorefrontController::class, 'products'])->name('products.public');
 Route::get('/keranjang/produk', [StorefrontController::class, 'cartProducts'])->name('cart.products');
+Route::get('/keranjang/wilayah', [RajaOngkirShippingController::class, 'destinations'])
+    ->middleware('throttle:30,1')
+    ->name('cart.shipping.destinations');
+Route::post('/keranjang/cek-ongkir', [RajaOngkirShippingController::class, 'estimate'])
+    ->middleware('throttle:10,1')
+    ->name('cart.shipping.estimate');
 Route::get('/detail/{product}', [StorefrontController::class, 'detail'])
-    ->name('detail');;
+    ->name('detail');
 Route::post('/checkout', [CheckoutController::class, 'store'])
     ->name('checkout.store');
 
@@ -56,6 +64,9 @@ Route::prefix('lactonaAdmin')->middleware(['auth', 'active'])->group(function ()
     Route::get('products/search', [ProductController::class, 'search'])
         ->middleware('can:products.manage')
         ->name('admin.products.search');
+    Route::post('products/variant-option-suggestions', [ProductController::class, 'storeVariantOptionSuggestion'])
+        ->middleware('can:products.manage')
+        ->name('admin.products.variant-options.store');
     Route::resource('products', ProductController::class)
         ->except('show')
         ->middleware('can:products.manage')
@@ -84,16 +95,16 @@ Route::prefix('lactonaAdmin')->middleware(['auth', 'active'])->group(function ()
                 Route::delete('/{order}', [AdminOrderController::class, 'destroy'])
                     ->name('destroy');
             });
-    });
+        });
 
     Route::prefix('users')->middleware('can:users.manage')->name('admin.users.')->group(function () {
-            Route::get('/', [AdminUserController::class, 'index'])->name('index');
-            Route::get('/create', [AdminUserController::class, 'create'])->name('create');
-            Route::post('/', [AdminUserController::class, 'store'])->name('store');
-            Route::get('/{user}/edit', [AdminUserController::class, 'edit'])->name('edit');
-            Route::put('/{user}', [AdminUserController::class, 'update'])->name('update');
-            Route::delete('/{user}', [AdminUserController::class, 'destroy'])->name('destroy');
-        });
+        Route::get('/', [AdminUserController::class, 'index'])->name('index');
+        Route::get('/create', [AdminUserController::class, 'create'])->name('create');
+        Route::post('/', [AdminUserController::class, 'store'])->name('store');
+        Route::get('/{user}/edit', [AdminUserController::class, 'edit'])->name('edit');
+        Route::put('/{user}', [AdminUserController::class, 'update'])->name('update');
+        Route::delete('/{user}', [AdminUserController::class, 'destroy'])->name('destroy');
+    });
 
     Route::prefix('activity-logs')
         ->middleware('can:activity-logs.view')
@@ -101,6 +112,14 @@ Route::prefix('lactonaAdmin')->middleware(['auth', 'active'])->group(function ()
         ->group(function () {
             Route::get('/', [ActivityLogController::class, 'index'])
                 ->name('index');
+        });
+
+    Route::prefix('pengaturan/ekspedisi')
+        ->middleware('can:shipping-couriers.manage')
+        ->name('admin.shipping-couriers.')
+        ->group(function () {
+            Route::get('/', [AdminShippingCourierController::class, 'index'])->name('index');
+            Route::put('/', [AdminShippingCourierController::class, 'update'])->name('update');
         });
 });
 

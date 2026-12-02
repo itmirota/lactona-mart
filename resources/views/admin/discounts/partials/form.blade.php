@@ -73,9 +73,11 @@
                     @forelse ($products as $product)
                         @php
                             $sizeType = $product->variantTypes->first(
-                                fn ($type) => mb_strtolower(trim($type->name)) === 'ukuran'
+                                fn ($type) => $type->is_active
+                                    && mb_strtolower(trim($type->name)) === 'ukuran'
                             );
-                            $sizeVariants = $sizeType?->variants ?? collect();
+                            $sizeVariants = ($sizeType?->variants ?? collect())
+                                ->where('is_active', true);
                             $isProductSelected = $selectedProductIds->contains((string) $product->id);
                             $checkedSizeIds = collect($selectedProductSizes[$product->id] ?? [])
                                 ->map(fn ($id) => (string) $id);

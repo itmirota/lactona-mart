@@ -35,6 +35,14 @@ return [
     ],
 
     'whatsapp' => [
-        'admin_number' => env('WHATSAPP_ADMIN_NUMBER', '6285848130003'),
+        'admin_number' => env('WHATSAPP_ADMIN_NUMBER', '628882959359'),
+    ],
+
+    'rajaongkir' => [
+        'key' => env('RAJAONGKIR_API_KEY'),
+        'base_url' => env('RAJAONGKIR_BASE_URL', 'https://rajaongkir.komerce.id/api/v1'),
+        'origin_id' => env('RAJAONGKIR_ORIGIN_ID'),
+        'origin_query' => env('RAJAONGKIR_ORIGIN_QUERY'),
+        'initial_couriers' => env('RAJAONGKIR_COURIERS', 'jne:sicepat:jnt:tiki:pos:anteraja'),
     ],
 ];

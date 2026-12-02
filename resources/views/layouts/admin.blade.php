@@ -258,6 +258,27 @@
                         </div>
                     </div>
                 @endcan
+
+                @can('shipping-couriers.manage')
+                    <div>
+                        <p class="sidebar-section-label mb-3 px-3 text-xs font-semibold uppercase tracking-wider text-slate-400">
+                            Pengaturan Toko
+                        </p>
+
+                        <a
+                            href="{{ route('admin.shipping-couriers.index') }}"
+                            title="Ekspedisi"
+                            class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition
+                            {{ request()->routeIs('admin.shipping-couriers.*') ? 'bg-brand-light text-brand-dark' : 'text-slate-600 hover:bg-slate-50 hover:text-brand-dark' }}"
+                        >
+                            <svg class="h-5 w-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M3 7.5h18M6 4.5h12a1.5 1.5 0 0 1 1.5 1.5v12A1.5 1.5 0 0 1 18 19.5H6A1.5 1.5 0 0 1 4.5 18V6A1.5 1.5 0 0 1 6 4.5ZM8 12h3m2 0h3m-8 3h8"/>
+                            </svg>
+
+                            <span class="sidebar-label whitespace-nowrap">Ekspedisi</span>
+                        </a>
+                    </div>
+                @endcan
             </nav>
 
             <!-- Sidebar Footer -->

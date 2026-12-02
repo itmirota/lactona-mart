@@ -11,6 +11,8 @@ Alpine.store('cart', {
     removalTrigger: null,
     whatsappNumber: document.body?.dataset.whatsappNumber ?? '',
     productsUrl: document.body?.dataset.cartProductsUrl ?? '',
+    destinationsUrl: document.body?.dataset.cartShippingDestinationsUrl ?? '',
+    shippingEstimateUrl: document.body?.dataset.cartShippingEstimateUrl ?? '',
     addProductsOpen: false,
     addableProducts: [],
     productsLoaded: false,
@@ -19,6 +21,18 @@ Alpine.store('cart', {
     productSearch: '',
     lastAddedProduct: '',
     addedProductTimer: null,
+    destinationQuery: '',
+    destinationResults: [],
+    selectedDestination: null,
+    destinationLoading: false,
+    destinationSearchError: '',
+    destinationSearchSequence: 0,
+    shippingRates: [],
+    selectedShippingRateKey: '',
+    shippingQuoteToken: '',
+    shippingLoading: false,
+    shippingError: '',
+    shippingEstimateSequence: 0,
 
     init() {
         try {
@@ -59,6 +73,14 @@ Alpine.store('cart', {
             (total, item) => total + (item.unitPrice * item.quantity),
             0
         );
+    },
+
+    get selectedShippingRate() {
+        return this.shippingRates.find(rate => rate.key === this.selectedShippingRateKey) || null;
+    },
+
+    get estimatedTotal() {
+        return this.subtotal + (Number(this.selectedShippingRate?.cost) || 0);
     },
 
     open() {
@@ -162,7 +184,19 @@ Alpine.store('cart', {
             });
         }
 
+        this.invalidateShippingEstimate();
         this.persist();
+        this.showAddedToast(product.name);
+    },
+
+    showAddedToast(productName) {
+        this.lastAddedProduct = String(productName || 'Produk');
+        window.clearTimeout(this.addedProductTimer);
+
+        this.addedProductTimer = window.setTimeout(() => {
+            this.lastAddedProduct = '';
+            this.addedProductTimer = null;
+        }, 1800);
     },
 
     updateQuantity(key, amount) {
@@ -179,6 +213,7 @@ Alpine.store('cart', {
         }
 
         item.quantity += amount;
+        this.invalidateShippingEstimate();
         this.persist();
     },
 
@@ -205,6 +240,151 @@ Alpine.store('cart', {
 
         if (this.addProductsOpen && !this.productsLoaded) {
             this.loadAddableProducts();
+        }
+    },
+
+    invalidateShippingEstimate() {
+        this.shippingEstimateSequence += 1;
+        this.shippingRates = [];
+        this.selectedShippingRateKey = '';
+        this.shippingQuoteToken = '';
+        this.shippingLoading = false;
+        this.shippingError = '';
+    },
+
+    async searchDestinations() {
+        const query = this.destinationQuery.trim();
+        const searchSequence = ++this.destinationSearchSequence;
+
+        this.destinationSearchError = '';
+        this.destinationResults = [];
+        this.selectedDestination = null;
+        this.invalidateShippingEstimate();
+
+        if (query.length < 3) {
+            this.destinationLoading = false;
+
+            return;
+        }
+
+        this.destinationLoading = true;
+
+        try {
+            const url = new URL(this.destinationsUrl, window.location.origin);
+            url.searchParams.set('query', query);
+
+            const response = await fetch(url.toString(), {
+                headers: {
+                    Accept: 'application/json',
+                },
+                credentials: 'same-origin',
+            });
+            const result = await response.json();
+
+            if (!response.ok) {
+                throw new Error(result.message || 'Pencarian wilayah belum dapat dilakukan.');
+            }
+
+            if (searchSequence === this.destinationSearchSequence) {
+                this.destinationResults = Array.isArray(result.destinations)
+                    ? result.destinations
+                    : [];
+            }
+        } catch (error) {
+            if (searchSequence === this.destinationSearchSequence) {
+                this.destinationSearchError = error.message || 'Pencarian wilayah gagal. Coba lagi.';
+            }
+        } finally {
+            if (searchSequence === this.destinationSearchSequence) {
+                this.destinationLoading = false;
+            }
+        }
+    },
+
+    selectDestination(destination) {
+        this.selectedDestination = destination;
+        this.destinationQuery = String(destination.label || '');
+        this.destinationResults = [];
+        this.destinationSearchError = '';
+        this.invalidateShippingEstimate();
+    },
+
+    selectShippingRate(rate) {
+        this.selectedShippingRateKey = String(rate.key || '');
+        this.shippingError = '';
+    },
+
+    async estimateShipping() {
+        if (!this.selectedDestination) {
+            this.shippingError = 'Pilih wilayah tujuan dari hasil pencarian terlebih dahulu.';
+
+            return;
+        }
+
+        if (this.items.length === 0) {
+            this.shippingError = 'Tambahkan produk ke keranjang terlebih dahulu.';
+
+            return;
+        }
+
+        this.invalidateShippingEstimate();
+        const estimateSequence = ++this.shippingEstimateSequence;
+        this.shippingLoading = true;
+
+        const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
+
+        try {
+            const response = await fetch(this.shippingEstimateUrl, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json',
+                    'X-CSRF-TOKEN': csrfToken,
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({
+                    destination_id: Number(this.selectedDestination.id),
+                    destination_label: String(this.selectedDestination.label || ''),
+                    items: this.items.map(item => ({
+                        product_id: Number(item.productId),
+                        sku_id: Number(item.skuId),
+                        quantity: Number(item.quantity),
+                    })),
+                }),
+            });
+            const result = await response.json();
+
+            if (estimateSequence !== this.shippingEstimateSequence) {
+                return;
+            }
+
+            if (!response.ok) {
+                const firstValidationError = Object.values(result.errors || {})
+                    .flat()
+                    .find(Boolean);
+
+                throw new Error(firstValidationError || result.message || 'Estimasi ongkir gagal dihitung.');
+            }
+
+            this.shippingQuoteToken = String(result.quote_token || '');
+            this.shippingRates = Array.isArray(result.rates)
+                ? [...result.rates].sort((left, right) => Number(left.cost) - Number(right.cost))
+                : [];
+
+            if (this.shippingRates.length > 0) {
+                this.selectedShippingRateKey = String(this.shippingRates[0].key || '');
+            } else {
+                this.shippingError = 'Tidak ada layanan ekspedisi yang tersedia untuk wilayah tersebut.';
+            }
+        } catch (error) {
+            if (estimateSequence === this.shippingEstimateSequence) {
+                this.invalidateShippingEstimate();
+                this.shippingError = error.message || 'Estimasi ongkir gagal dihitung. Coba lagi.';
+            }
+        } finally {
+            if (estimateSequence === this.shippingEstimateSequence) {
+                this.shippingLoading = false;
+            }
         }
     },
 
@@ -349,14 +529,6 @@ Alpine.store('cart', {
         });
 
         product.variantError = '';
-        this.lastAddedProduct = product.name;
-
-        window.clearTimeout(this.addedProductTimer);
-
-        this.addedProductTimer = window.setTimeout(() => {
-            this.lastAddedProduct = '';
-            this.addedProductTimer = null;
-        }, 1800);
     },
 
     confirmRemoval() {
@@ -365,6 +537,7 @@ Alpine.store('cart', {
         }
 
         this.items = this.items.filter(item => item.key !== this.pendingRemoval.key);
+        this.invalidateShippingEstimate();
         this.persist();
         this.pendingRemoval = null;
         this.removalTrigger = null;
@@ -489,6 +662,7 @@ Alpine.store('cart', {
             address: String(formData.get('address') || '').trim(),
             items: this.items.map(item => ({
                 productId: Number(item.productId),
+                skuId: Number(item.skuId),
                 quantity: Number(item.quantity),
                 variants: (Array.isArray(item.variants) ? item.variants : [])
                     .reduce((result, variant) => {
@@ -496,6 +670,12 @@ Alpine.store('cart', {
                         return result;
                     }, {}),
             })),
+            shipping_quote_token: this.selectedShippingRate
+                ? this.shippingQuoteToken
+                : null,
+            shipping_rate_key: this.selectedShippingRate
+                ? this.selectedShippingRateKey
+                : null,
         };
 
         try {
@@ -512,28 +692,43 @@ Alpine.store('cart', {
             const result = await response.json();
 
             if (!response.ok || !result.success) {
+                const firstValidationError = Object.values(result.errors || {})
+                    .flat()
+                    .find(Boolean);
+
                 throw new Error(
-                    result.message || 'Pesanan gagal disimpan. Silakan coba kembali.'
+                    firstValidationError || result.message || 'Pesanan gagal disimpan. Silakan coba kembali.'
                 );
             }
 
-            const itemDetails = this.items.map(item => (
-                '- ' + item.name
-                + (item.variantLabel ? ' - ' + item.variantLabel : '')
+            const itemDetails = (result.items || []).map(item => (
+                '- ' + item.product_name
+                + (item.variant_label ? ' - ' + item.variant_label : '')
                 + ' (x' + item.quantity + ') = Rp'
-                + this.formatPrice(item.unitPrice * item.quantity)
+                + this.formatPrice(item.subtotal)
             )).join('\n');
+            const shippingDetails = result.shipping_service
+                ? result.shipping_courier + ' ' + result.shipping_service
+                    + ' (Rp ' + this.formatPrice(result.shipping_cost) + ')'
+                    + (result.shipping_etd ? ', estimasi ' + result.shipping_etd + ' hari' : '')
+                : 'Belum dihitung, akan dikonfirmasi Admin melalui WhatsApp';
 
             const message = [
                 'Halo Admin Lactona Mart, saya ingin memesan barang:',
                 '',
                 '*Nomor Pesanan:* #' + result.order_number,
                 '*Nama:* ' + payload.name,
+                '*Nomor WhatsApp:* ' + payload.phone,
                 '*Alamat:* ' + payload.address,
                 '',
                 '*Rincian Pesanan:*',
                 itemDetails,
                 '',
+                '*Subtotal Produk:* Rp ' + this.formatPrice(result.subtotal_amount),
+                ...(result.shipping_destination
+                    ? ['*Wilayah Tujuan Ongkir:* ' + result.shipping_destination]
+                    : []),
+                '*Estimasi Ongkir:* ' + shippingDetails,
                 '*Total Pembayaran: Rp ' + this.formatPrice(result.total_amount) + '*',
                 '',
                 'Mohon info selanjutnya untuk proses pembayaran. Terima kasih.',

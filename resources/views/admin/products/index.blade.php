@@ -70,7 +70,8 @@
                     <td class="p-4 font-medium text-gray-800">
                         @php
                             $activeTypes = $product->variantTypes->filter(
-                                fn($type) => $type->variants->contains('is_active', true)
+                                fn($type) => $type->is_active
+                                    && $type->variants->contains('is_active', true)
                             );
 
                             $variantColors = [
@@ -98,10 +99,11 @@
                     <!-- Kolom Stok -->
                     <td class="text-center">
                         @php
-                            $hasVariants = $product->variantTypes->isNotEmpty();
+                            $hasVariants = $product->variantTypes->contains('is_active', true);
 
                             $totalStock = $hasVariants
                                 ? $product->variantTypes
+                                    ->where('is_active', true)
                                     ->flatMap(fn($type) => $type->variants)
                                     ->where('is_active', true)
                                     ->sum('stock')

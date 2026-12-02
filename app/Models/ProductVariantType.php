@@ -12,6 +12,7 @@ class ProductVariantType extends Model
         'product_id',
         'name',
         'affects_price',
+        'is_active',
         'sort_order',
     ];
 
@@ -19,6 +20,7 @@ class ProductVariantType extends Model
     {
         return [
             'affects_price' => 'boolean',
+            'is_active' => 'boolean',
         ];
     }
 

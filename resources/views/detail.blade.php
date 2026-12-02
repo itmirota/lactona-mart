@@ -6,6 +6,7 @@
     $hasNutritionFacts = !empty($product?->nutrition_facts);
     
     $variantData = $product?->variantTypes
+        ->where('is_active', true)
         ->map(function ($type) {
             return [
                 'id' => $type->id,
@@ -23,6 +24,7 @@
                                 : null,
                         ];
                     })
+                    ->filter(fn ($variant) => $variant['is_active'])
                     ->values()
                     ->all(),
             ];
@@ -308,7 +310,21 @@
                     };
                 });
 
-                window.Alpine.store('cart').add({
+                const cart = window.Alpine.store('cart');
+                const variantKey = selectedVariants
+                    .map(variant => String(variant.typeId) + '-' + String(variant.variantId))
+                    .sort()
+                    .join('|');
+                const cartKey = String(this.productId) + ':' + variantKey;
+
+                if (cart.items.some(item => item.key === cartKey)) {
+                    this.cartMessage = '';
+                    cart.open();
+
+                    return;
+                }
+
+                cart.add({
                     productId: this.productId,
                     skuId: selectedSku.id,
                     sku: selectedSku.sku,

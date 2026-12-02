@@ -4,15 +4,16 @@ namespace App\Http\Controllers;
 
 use App\Models\CategoryProduct;
 use App\Models\Product;
-use App\Models\ProductVariant;
 use App\Models\ProductSku;
+use App\Models\ProductVariant;
 // use App\Models\ProductSkuOption;
 use App\Services\ActivityLogger;
 use Illuminate\Contracts\View\View;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
 class ProductController extends Controller
@@ -77,9 +78,10 @@ class ProductController extends Controller
 
             'variant_types.*.id' => 'nullable|integer',
             'variant_types.*.name' => 'required|string|max:100',
+            'variant_types.*.is_active' => 'required|boolean',
             'variant_types.*.affects_price' => 'sometimes|boolean',
 
-            'variant_types.*.variants' => 'required|array|min:1',
+            'variant_types.*.variants' => 'sometimes|array',
             'variant_types.*.variants.*.id' => 'nullable|integer',
 
             'variant_types.*.variants.*.name' => 'required|string|max:100',
@@ -99,9 +101,10 @@ class ProductController extends Controller
             'skus.*.sku' => 'required|string|max:100|distinct',
             'skus.*.price' => 'required|integer|min:0',
             'skus.*.stock' => 'required|integer|min:0',
+            'skus.*.weight_grams' => 'nullable|integer|min:1|max:10000000',
             'skus.*.is_active' => 'required|boolean',
 
-            'skus.*.options' => 'required|array|min:1',
+            'skus.*.options' => 'sometimes|array',
             'skus.*.options.*.variant_type_index' => 'required|integer|min:0',
             'skus.*.options.*.variant_index' => 'required|integer|min:0',
         ];
@@ -110,17 +113,39 @@ class ProductController extends Controller
     /**
      * Pastikan hanya satu jenis varian yang menjadi penentu harga.
      *
-     * @param array<string, mixed> $validated
+     * @param  array<string, mixed>  $validated
      */
     private function validatePriceAffectingVariantType(array $validated): void
     {
         $priceTypes = collect($validated['variant_types'] ?? [])
-            ->filter(fn (array $type): bool => (bool) ($type['affects_price'] ?? false));
+            ->filter(fn (array $type): bool => (bool) ($type['is_active'] ?? false)
+                && (bool) ($type['affects_price'] ?? false));
 
         if ($priceTypes->count() > 1) {
             throw ValidationException::withMessages([
                 'variant_types' => 'Pilih hanya satu jenis varian sebagai penentu harga.',
             ]);
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $validated
+     */
+    private function validateEnabledVariantTypes(array $validated): void
+    {
+        foreach ($validated['variant_types'] ?? [] as $typeIndex => $type) {
+            if (! (bool) ($type['is_active'] ?? false)) {
+                continue;
+            }
+
+            $activeVariants = collect($type['variants'] ?? [])
+                ->filter(fn (array $variant): bool => (bool) ($variant['is_active'] ?? false));
+
+            if ($activeVariants->isEmpty()) {
+                throw ValidationException::withMessages([
+                    "variant_types.{$typeIndex}.variants" => "Tambahkan minimal satu pilihan aktif untuk varian {$type['name']} atau nonaktifkan jenis variannya.",
+                ]);
+            }
         }
     }
 
@@ -161,12 +186,14 @@ class ProductController extends Controller
                 $type->update([
                     'name' => $typeData['name'],
                     'affects_price' => (bool) ($typeData['affects_price'] ?? false),
+                    'is_active' => (bool) ($typeData['is_active'] ?? false),
                     'sort_order' => $typeSortOrder,
                 ]);
             } else {
                 $type = $product->variantTypes()->create([
                     'name' => $typeData['name'],
                     'affects_price' => (bool) ($typeData['affects_price'] ?? false),
+                    'is_active' => (bool) ($typeData['is_active'] ?? false),
                     'sort_order' => $typeSortOrder,
                 ]);
             }
@@ -175,7 +202,7 @@ class ProductController extends Controller
 
             $savedVariantIds = [];
 
-            foreach ($typeData['variants'] as $variantIndex => $variantData) {
+            foreach ($typeData['variants'] ?? [] as $variantIndex => $variantData) {
                 // Cari pilihan varian lama atau buat yang baru.
                 if (! empty($variantData['id'])) {
                     $variant = $type->variants()
@@ -245,7 +272,7 @@ class ProductController extends Controller
             $removedType->delete();
         }
     }
-        
+
     private function syncProductVariantsAndSkus(
         Product $product,
         Request $request,
@@ -268,6 +295,7 @@ class ProductController extends Controller
                             'sku' => $sku->sku,
                             'price' => $sku->price,
                             'stock' => $sku->stock,
+                            'weight_grams' => $sku->weight_grams,
                             'is_active' => $sku->is_active,
                             'options' => $sku->options
                                 ->map(fn ($option) => [
@@ -304,7 +332,7 @@ class ProductController extends Controller
             );
         });
     }
-    
+
     private function syncSkus(
         Product $product,
         array $skuRows,
@@ -316,11 +344,11 @@ class ProductController extends Controller
             ->get()
             ->values();
 
-        if ($types->isEmpty()) {
-            throw ValidationException::withMessages([
-                'variant_types' => 'Minimal harus ada satu jenis varian.',
-            ]);
-        }
+        $activeTypeIndexes = $types
+            ->filter(fn ($type): bool => (bool) $type->is_active)
+            ->keys()
+            ->map(fn ($index): int => (int) $index)
+            ->all();
 
         $savedSkuIds = [];
         $combinationKeys = [];
@@ -329,12 +357,12 @@ class ProductController extends Controller
             $skuCode = strtoupper(trim($skuData['sku']));
 
             $duplicateSku = ProductSku::query()
-            ->whereRaw('UPPER(TRIM(sku)) = ?', [$skuCode])
-            ->when(
-                ! empty($skuData['id']),
-                fn ($query) => $query->where('id', '!=', $skuData['id'])
-            )
-            ->exists();
+                ->whereRaw('UPPER(TRIM(sku)) = ?', [$skuCode])
+                ->when(
+                    ! empty($skuData['id']),
+                    fn ($query) => $query->where('id', '!=', $skuData['id'])
+                )
+                ->exists();
 
             if ($duplicateSku) {
                 throw ValidationException::withMessages([
@@ -346,6 +374,7 @@ class ProductController extends Controller
             $selectedTypeIndexes = [];
             $selectedVariantIds = [];
             $newOptions = [];
+            $inferredWeights = [];
 
             foreach ($options as $option) {
                 $typeIndex = (int) ($option['variant_type_index'] ?? -1);
@@ -354,6 +383,8 @@ class ProductController extends Controller
                 if (
                     ! isset($types[$typeIndex])
                     || ! isset($types[$typeIndex]->variants[$variantIndex])
+                    || ! $types[$typeIndex]->is_active
+                    || ! $types[$typeIndex]->variants[$variantIndex]->is_active
                     || in_array($typeIndex, $selectedTypeIndexes, true)
                 ) {
                     throw ValidationException::withMessages([
@@ -366,6 +397,15 @@ class ProductController extends Controller
                 $type = $types[$typeIndex];
                 $variant = $type->variants[$variantIndex];
 
+                $inferredWeight = $this->parseVariantWeightGrams(
+                    (string) $type->name,
+                    (string) $variant->name
+                );
+
+                if ($inferredWeight !== null) {
+                    $inferredWeights[] = $inferredWeight;
+                }
+
                 $selectedVariantIds[] = (int) $variant->id;
 
                 $newOptions[] = [
@@ -374,10 +414,10 @@ class ProductController extends Controller
                 ];
             }
 
-            if (count($selectedTypeIndexes) !== $types->count()) {
+            if (count($selectedTypeIndexes) !== count($activeTypeIndexes)
+                || array_diff($activeTypeIndexes, $selectedTypeIndexes) !== []) {
                 throw ValidationException::withMessages([
-                    "skus.{$skuIndex}.options" =>
-                        'Setiap SKU harus memiliki satu pilihan dari setiap jenis varian.',
+                    "skus.{$skuIndex}.options" => 'Setiap SKU harus memiliki satu pilihan dari setiap jenis varian yang aktif.',
                 ]);
             }
 
@@ -388,8 +428,7 @@ class ProductController extends Controller
 
             if (isset($combinationKeys[$combinationKey])) {
                 throw ValidationException::withMessages([
-                    "skus.{$skuIndex}.options" =>
-                        'Kombinasi varian ini sudah digunakan oleh SKU lain.',
+                    "skus.{$skuIndex}.options" => 'Kombinasi varian ini sudah digunakan oleh SKU lain.',
                 ]);
             }
 
@@ -408,7 +447,7 @@ class ProductController extends Controller
                     ->whereKey($skuData['id'])
                     ->firstOrFail();
             } else {
-                $sku = new ProductSku();
+                $sku = new ProductSku;
                 $sku->product_id = $product->id;
             }
 
@@ -416,10 +455,19 @@ class ProductController extends Controller
                 ? null
                 : ($oldSkuSnapshots[$sku->id] ?? null);
 
+            $inferredWeights = array_values(array_unique($inferredWeights));
+            $submittedWeight = $skuData['weight_grams'] ?? null;
+            $weightGrams = filled($submittedWeight)
+                ? (int) $submittedWeight
+                : (count($inferredWeights) === 1
+                    ? $inferredWeights[0]
+                    : ($isNew ? $product->weight_grams : null));
+
             $newData = [
                 'sku' => $skuCode,
                 'price' => (int) $skuData['price'],
                 'stock' => (int) $skuData['stock'],
+                'weight_grams' => $weightGrams,
                 'is_active' => (bool) $skuData['is_active'],
                 'options' => $newOptions,
             ];
@@ -428,6 +476,7 @@ class ProductController extends Controller
                 'sku' => $newData['sku'],
                 'price' => $newData['price'],
                 'stock' => $newData['stock'],
+                'weight_grams' => $newData['weight_grams'],
                 'is_active' => $newData['is_active'],
                 'sort_order' => $skuIndex,
             ]);
@@ -449,6 +498,9 @@ class ProductController extends Controller
                     'sku' => $oldData['sku'],
                     'price' => (int) $oldData['price'],
                     'stock' => (int) $oldData['stock'],
+                    'weight_grams' => $oldData['weight_grams'] === null
+                        ? null
+                        : (int) $oldData['weight_grams'],
                     'is_active' => (bool) $oldData['is_active'],
                 ];
 
@@ -456,6 +508,7 @@ class ProductController extends Controller
                     'sku' => $newData['sku'],
                     'price' => $newData['price'],
                     'stock' => $newData['stock'],
+                    'weight_grams' => $newData['weight_grams'],
                     'is_active' => $newData['is_active'],
                 ];
 
@@ -489,6 +542,7 @@ class ProductController extends Controller
                 'sku' => $obsoleteSku->sku,
                 'price' => $obsoleteSku->price,
                 'stock' => $obsoleteSku->stock,
+                'weight_grams' => $obsoleteSku->weight_grams,
                 'is_active' => $obsoleteSku->is_active,
                 'options' => [],
             ];
@@ -507,6 +561,25 @@ class ProductController extends Controller
             'price' => $minimumPrice,
             'stock' => $totalStock,
         ]);
+    }
+
+    private function parseVariantWeightGrams(string $typeName, string $variantName): ?int
+    {
+        $normalizedName = mb_strtolower(trim(str_replace(',', '.', $variantName)));
+
+        if (preg_match('/^(\d+(?:\.\d+)?)\s*(kg|kilograms?|g|gr|grams?)$/u', $normalizedName, $matches)) {
+            $amount = (float) $matches[1];
+            $grams = str_starts_with($matches[2], 'k') ? $amount * 1000 : $amount;
+
+            return $grams >= 1 ? (int) round($grams) : null;
+        }
+
+        if (preg_match('/\b(berat|weight)\b/u', mb_strtolower($typeName))
+            && preg_match('/^\d+$/u', $normalizedName)) {
+            return (int) $normalizedName > 0 ? (int) $normalizedName : null;
+        }
+
+        return null;
     }
 
     private function normalizeSkuInputs(Request $request): void
@@ -586,8 +659,96 @@ class ProductController extends Controller
     public function create(): View
     {
         $categories = CategoryProduct::orderBy('name')->get();
+        $variantOptionSuggestions = $this->variantOptionSuggestions();
 
-        return view('admin.products.create', compact('categories'));
+        return view('admin.products.create', compact('categories', 'variantOptionSuggestions'));
+    }
+
+    public function storeVariantOptionSuggestion(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'type' => ['required', 'in:taste,size'],
+            'name' => ['required', 'string', 'max:100'],
+        ]);
+
+        $name = trim($validated['name']);
+        $normalizedName = mb_strtolower($name);
+
+        if ($normalizedName === '') {
+            throw ValidationException::withMessages([
+                'name' => 'Nama opsi tidak boleh kosong.',
+            ]);
+        }
+
+        DB::table('product_variant_option_suggestions')->insertOrIgnore([
+            'type' => $validated['type'],
+            'name' => $name,
+            'normalized_name' => $normalizedName,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $savedName = DB::table('product_variant_option_suggestions')
+            ->where('type', $validated['type'])
+            ->where('normalized_name', $normalizedName)
+            ->value('name');
+
+        return response()->json([
+            'type' => $validated['type'],
+            'name' => $savedName ?? $name,
+        ]);
+    }
+
+    /**
+     * @return array{taste: list<string>, size: list<string>}
+     */
+    private function variantOptionSuggestions(): array
+    {
+        $suggestions = [
+            'taste' => [],
+            'size' => [],
+        ];
+
+        foreach (DB::table('product_variant_option_suggestions')->get(['type', 'name']) as $option) {
+            if (isset($suggestions[$option->type])) {
+                $suggestions[$option->type][] = trim((string) $option->name);
+            }
+        }
+
+        $options = ProductVariant::query()
+            ->join('product_variant_types as variant_types', 'product_variants.variant_type_id', '=', 'variant_types.id')
+            ->whereRaw('LOWER(TRIM(variant_types.name)) IN (?, ?, ?, ?, ?, ?)', [
+                'rasa',
+                'ukuran',
+                'gramasi',
+                'berat',
+                'size',
+                'weight',
+            ])
+            ->whereNotNull('product_variants.name')
+            ->selectRaw('LOWER(TRIM(variant_types.name)) as type_name, TRIM(product_variants.name) as option_name')
+            ->distinct()
+            ->orderBy('option_name')
+            ->get();
+
+        foreach ($options as $option) {
+            $preset = $option->type_name === 'rasa' ? 'taste' : 'size';
+            $name = trim((string) $option->option_name);
+
+            if ($name !== '') {
+                $suggestions[$preset][] = $name;
+            }
+        }
+
+        foreach ($suggestions as $preset => $names) {
+            $suggestions[$preset] = collect($names)
+                ->unique(fn (string $name): string => mb_strtolower($name))
+                ->sortBy(fn (string $name): string => mb_strtolower($name))
+                ->values()
+                ->all();
+        }
+
+        return $suggestions;
     }
 
     /**
@@ -616,6 +777,9 @@ class ProductController extends Controller
             $this->variantValidationRules(),
             $this->skuValidationRules()
         ));
+
+        $this->validateEnabledVariantTypes($validated);
+        $this->validatePriceAffectingVariantType($validated);
 
         if ($nutritionEnabled) {
             $validated['nutrition_facts'] = $this->normalizeNutritionFacts(
@@ -707,6 +871,7 @@ class ProductController extends Controller
     public function edit(Product $product): View
     {
         $categories = CategoryProduct::orderBy('name')->get();
+        $variantOptionSuggestions = $this->variantOptionSuggestions();
 
         $product->load([
             'variantTypes.variants',
@@ -715,7 +880,7 @@ class ProductController extends Controller
             'images',
         ]);
 
-        return view('admin.products.edit', compact('product', 'categories'));
+        return view('admin.products.edit', compact('product', 'categories', 'variantOptionSuggestions'));
     }
 
     /**
@@ -738,12 +903,15 @@ class ProductController extends Controller
                 'gallery_images.*' => 'image|mimes:jpeg,png,jpg,webp|max:2048',
                 'remove_gallery_images' => 'sometimes|array',
                 'remove_gallery_images.*' => 'integer',
-                'primary_image' => ['nullable', 'string', 'regex:/^(current|gallery:\d+|new:\d+)$/', ],
+                'primary_image' => ['nullable', 'string', 'regex:/^(current|gallery:\d+|new:\d+)$/'],
             ],
             $this->nutritionValidationRules($nutritionEnabled),
             $this->variantValidationRules(),
             $this->skuValidationRules()
         ));
+
+        $this->validateEnabledVariantTypes($validated);
+        $this->validatePriceAffectingVariantType($validated);
 
         if ($nutritionEnabled) {
             $validated['nutrition_facts'] = $this->normalizeNutritionFacts(
@@ -779,9 +947,7 @@ class ProductController extends Controller
                 ->firstOrFail();
 
             $imagePath = $selectedGalleryImage->image;
-        }
-
-        elseif (preg_match('/^new:(\d+)$/', $primaryChoice, $matches)) {
+        } elseif (preg_match('/^new:(\d+)$/', $primaryChoice, $matches)) {
             $primaryIndex = (int) $matches[1];
 
             if (! isset($uploadedImages[$primaryIndex])) {
@@ -792,14 +958,10 @@ class ProductController extends Controller
 
             $imagePath = $uploadedImages[$primaryIndex]
                 ->store('products/gallery', 'public');
-        }
-
-        elseif ($request->hasFile('image')) {
+        } elseif ($request->hasFile('image')) {
             $imagePath = $request->file('image')
                 ->store('products', 'public');
-        }
-
-        elseif ($removeCurrentImage && $primaryChoice === 'current') {
+        } elseif ($removeCurrentImage && $primaryChoice === 'current') {
             $imagePath = null;
         }
 
@@ -833,9 +995,7 @@ class ProductController extends Controller
                     'sort_order' => (int) $product->images()->max('sort_order') + 1,
                 ]);
             }
-        }
-
-        elseif (
+        } elseif (
             str_starts_with($primaryChoice, 'new:')
             || $request->hasFile('image')
         ) {
@@ -915,13 +1075,13 @@ class ProductController extends Controller
 
         $priceChanged = $oldPrice !== $newPrice;
 
-        $formattedOldPrice = 'Rp' . number_format($oldPrice, 0, ',', '.');
-        $formattedNewPrice = 'Rp' . number_format($newPrice, 0, ',', '.');
+        $formattedOldPrice = 'Rp'.number_format($oldPrice, 0, ',', '.');
+        $formattedNewPrice = 'Rp'.number_format($newPrice, 0, ',', '.');
 
         if ($priceChanged) {
             $difference = $newPrice - $oldPrice;
 
-            $formattedDifference = 'Rp' . number_format(
+            $formattedDifference = 'Rp'.number_format(
                 abs($difference),
                 0,
                 ',',

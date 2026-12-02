@@ -4,14 +4,19 @@ namespace App\Http\Controllers;
 
 use App\Models\Order;
 use App\Models\Product;
+use App\Services\RajaOngkirService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class CheckoutController extends Controller
 {
-    public function store(Request $request)
+    public function __construct(private readonly RajaOngkirService $rajaOngkir) {}
+
+    public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
@@ -19,14 +24,20 @@ class CheckoutController extends Controller
             'address' => ['required', 'string', 'max:2000'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.productId' => ['required', 'integer', 'exists:products,id'],
+            'items.*.skuId' => ['required', 'integer', 'exists:product_skus,id'],
             'items.*.quantity' => ['required', 'integer', 'min:1'],
             'items.*.variants' => ['nullable', 'array'],
             'items.*.variants.*' => ['required', 'integer'],
+            'shipping_quote_token' => ['nullable', 'string', 'max:100'],
+            'shipping_rate_key' => ['nullable', 'string', 'max:100'],
         ]);
 
         $order = DB::transaction(function () use ($validated) {
             $orderItems = [];
-            $totalAmount = 0;
+            $normalizedCartItems = [];
+            $subtotalAmount = 0;
+            $quoteTotalWeightGrams = 0;
+            $hasCompleteWeights = true;
 
             foreach ($validated['items'] as $item) {
                 $product = Product::query()
@@ -47,7 +58,9 @@ class CheckoutController extends Controller
 
                 $selectedVariants = $item['variants'] ?? [];
                 $variantLabels = [];
-                $variantTypes = $product->variantTypes;
+                $variantTypes = $product->variantTypes
+                    ->where('is_active', true)
+                    ->values();
 
                 // Pastikan pilihan varian yang dikirim sesuai dengan tipe varian produk.
                 if (count($selectedVariants) !== $variantTypes->count()) {
@@ -76,7 +89,7 @@ class CheckoutController extends Controller
                     }
 
                     $normalizedSelections[(int) $type->id] = (int) $variant->id;
-                    $variantLabels[] = $type->name . ': ' . $variant->name;
+                    $variantLabels[] = $type->name.': '.$variant->name;
                 }
 
                 // Cari SKU aktif yang memiliki kombinasi varian persis seperti pilihan pelanggan.
@@ -89,8 +102,7 @@ class CheckoutController extends Controller
 
                         foreach ($normalizedSelections as $typeId => $variantId) {
                             $matches = $candidate->options->contains(
-                                fn ($option) =>
-                                    (int) $option->variant_type_id === $typeId
+                                fn ($option) => (int) $option->variant_type_id === $typeId
                                     && (int) $option->product_variant_id === $variantId
                             );
 
@@ -105,6 +117,12 @@ class CheckoutController extends Controller
                 if (! $sku) {
                     throw ValidationException::withMessages([
                         'items' => "Kombinasi varian produk {$product->name} tidak tersedia.",
+                    ]);
+                }
+
+                if ((int) $sku->id !== (int) $item['skuId']) {
+                    throw ValidationException::withMessages([
+                        'items' => "SKU produk {$product->name} tidak sesuai dengan pilihan varian. Perbarui keranjang lalu coba lagi.",
                     ]);
                 }
 
@@ -135,7 +153,18 @@ class CheckoutController extends Controller
                 $quantity = (int) $item['quantity'];
                 $subtotal = $price * $quantity;
 
-                $totalAmount += $subtotal;
+                $subtotalAmount += $subtotal;
+                $normalizedCartItems[] = [
+                    'product_id' => (int) $product->id,
+                    'sku_id' => (int) $sku->id,
+                    'quantity' => $quantity,
+                ];
+
+                if (is_numeric($sku->weight_grams) && (int) $sku->weight_grams > 0) {
+                    $quoteTotalWeightGrams += (int) $sku->weight_grams * $quantity;
+                } else {
+                    $hasCompleteWeights = false;
+                }
 
                 $orderItems[] = [
                     'product_id' => $product->id,
@@ -147,18 +176,87 @@ class CheckoutController extends Controller
                 ];
             }
 
+            $shippingDetails = [
+                'cost' => 0,
+                'courier' => null,
+                'service' => null,
+                'etd' => null,
+                'destination_id' => null,
+                'destination' => null,
+            ];
+            $quoteToken = $validated['shipping_quote_token'] ?? null;
+            $rateKey = $validated['shipping_rate_key'] ?? null;
+
+            if (($quoteToken === null) !== ($rateKey === null)) {
+                throw ValidationException::withMessages([
+                    'shipping' => 'Pilih layanan ongkir dari estimasi terbaru atau hitung ulang ongkir.',
+                ]);
+            }
+
+            if ($quoteToken !== null) {
+                $quote = Cache::get($this->rajaOngkir->quoteCacheKey($quoteToken));
+
+                if (! is_array($quote)
+                    || ! $hasCompleteWeights
+                    || ! is_numeric($quote['destination_id'] ?? null)
+                    || ! is_numeric($quote['weight_grams'] ?? null)) {
+                    throw ValidationException::withMessages([
+                        'shipping' => 'Estimasi ongkir sudah kedaluwarsa atau berat produk belum lengkap. Hitung ulang ongkir sebelum melanjutkan.',
+                    ]);
+                }
+
+                $currentFingerprint = $this->rajaOngkir->cartFingerprint(
+                    $normalizedCartItems,
+                    (int) $quote['destination_id'],
+                    $quoteTotalWeightGrams
+                );
+
+                if (! hash_equals((string) ($quote['fingerprint'] ?? ''), $currentFingerprint)
+                    || (int) $quote['weight_grams'] !== $quoteTotalWeightGrams) {
+                    throw ValidationException::withMessages([
+                        'shipping' => 'Keranjang berubah setelah ongkir dihitung. Hitung ulang ongkir sebelum melanjutkan.',
+                    ]);
+                }
+
+                $selectedRate = collect($quote['rates'] ?? [])->firstWhere('key', $rateKey);
+
+                if (! is_array($selectedRate)) {
+                    throw ValidationException::withMessages([
+                        'shipping' => 'Layanan ongkir yang dipilih tidak ditemukan. Hitung ulang ongkir lalu pilih layanan.',
+                    ]);
+                }
+
+                $shippingDetails = [
+                    'cost' => (int) $selectedRate['cost'],
+                    'courier' => (string) $selectedRate['courier'],
+                    'service' => (string) $selectedRate['service'],
+                    'etd' => (string) $selectedRate['etd'],
+                    'destination_id' => (int) $quote['destination_id'],
+                    'destination' => (string) ($quote['destination_label'] ?? ''),
+                ];
+            }
+
+            $totalAmount = $subtotalAmount + $shippingDetails['cost'];
+
             // Buat pesanan terlebih dahulu menggunakan nomor sementara.
             $order = Order::create([
-                'order_number' => 'TEMP-' . Str::uuid(),
+                'order_number' => 'TEMP-'.Str::uuid(),
                 'customer_name' => $validated['name'],
                 'customer_phone' => $validated['phone'],
                 'customer_address' => $validated['address'],
+                'subtotal_amount' => $subtotalAmount,
+                'shipping_cost' => $shippingDetails['cost'],
+                'shipping_courier' => $shippingDetails['courier'],
+                'shipping_service' => $shippingDetails['service'],
+                'shipping_etd' => $shippingDetails['etd'],
+                'shipping_destination_id' => $shippingDetails['destination_id'],
+                'shipping_destination' => $shippingDetails['destination'],
                 'total_amount' => $totalAmount,
                 'status' => 'Menunggu Konfirmasi',
             ]);
 
             // Bentuk nomor pesanan berdasarkan ID database.
-            $orderNumber = 'LM-' . now()->format('Ymd') . '-' .
+            $orderNumber = 'LM-'.now()->format('Ymd').'-'.
                 str_pad((string) $order->id, 4, '0', STR_PAD_LEFT);
 
             $order->update([
@@ -177,10 +275,29 @@ class CheckoutController extends Controller
             return $order;
         });
 
+        if (! empty($validated['shipping_quote_token'])) {
+            Cache::forget($this->rajaOngkir->quoteCacheKey($validated['shipping_quote_token']));
+        }
+
+        $order->load('items');
+
         return response()->json([
             'success' => true,
             'order_number' => $order->order_number,
+            'subtotal_amount' => (float) $order->subtotal_amount,
+            'shipping_cost' => (int) $order->shipping_cost,
+            'shipping_courier' => $order->shipping_courier,
+            'shipping_service' => $order->shipping_service,
+            'shipping_etd' => $order->shipping_etd,
+            'shipping_destination' => $order->shipping_destination,
             'total_amount' => (float) $order->total_amount,
+            'items' => $order->items->map(fn ($orderItem): array => [
+                'product_name' => $orderItem->product_name,
+                'variant_label' => $orderItem->variant_label,
+                'quantity' => (int) $orderItem->quantity,
+                'unit_price' => (int) $orderItem->unit_price,
+                'subtotal' => (int) $orderItem->subtotal,
+            ])->all(),
         ]);
     }
 }

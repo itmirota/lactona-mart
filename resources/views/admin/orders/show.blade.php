@@ -167,10 +167,35 @@
         </div>
 
         <div class="border-t border-slate-100 bg-slate-50 px-6 py-5">
-            <div class="flex items-center justify-between gap-4">
+            <div class="flex items-center justify-between gap-4 text-sm">
                 <span class="font-semibold text-slate-600">
-                    Total Pembayaran
+                    Subtotal Produk
                 </span>
+                <span class="font-semibold text-slate-800">
+                    Rp {{ number_format($order->subtotal_amount, 0, ',', '.') }}
+                </span>
+            </div>
+            <div class="mt-2 flex items-start justify-between gap-4 text-sm">
+                <span class="font-semibold text-slate-600">
+                    Ongkir
+                </span>
+                <span class="text-right font-semibold text-slate-800">
+                    @if ($order->shipping_service)
+                        {{ $order->shipping_courier }} {{ $order->shipping_service }}
+                        @if ($order->shipping_destination)
+                            <span class="block text-xs font-normal text-slate-500">Tujuan estimasi: {{ $order->shipping_destination }}</span>
+                        @endif
+                        @if ($order->shipping_etd)
+                            <span class="block text-xs font-normal text-slate-500">Estimasi {{ $order->shipping_etd }} hari</span>
+                        @endif
+                        <span class="block">Rp {{ number_format($order->shipping_cost, 0, ',', '.') }}</span>
+                    @else
+                        Akan dikonfirmasi admin
+                    @endif
+                </span>
+            </div>
+            <div class="mt-3 flex items-center justify-between gap-4 border-t border-slate-200 pt-3">
+                <span class="font-bold text-slate-700">Total Pembayaran</span>
                 <span class="text-xl font-bold text-brand-dark">
                     Rp {{ number_format($order->total_amount, 0, ',', '.') }}
                 </span>

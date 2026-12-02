@@ -111,6 +111,8 @@
                                     @php
                                         $selectedSizes = $discount->sizeVariants->filter(
                                             fn ($variant) => (int) $variant->pivot->product_id === (int) $product->id
+                                                && $variant->is_active
+                                                && $variant->variantType?->is_active
                                         );
 
                                         $eligibleSkus = $product->skus

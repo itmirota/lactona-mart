@@ -12,12 +12,22 @@ class Order extends Model
         'customer_name',
         'customer_phone',
         'customer_address',
+        'subtotal_amount',
+        'shipping_cost',
+        'shipping_courier',
+        'shipping_service',
+        'shipping_etd',
+        'shipping_destination_id',
+        'shipping_destination',
         'total_amount',
         'status',
     ];
 
     protected $casts = [
         'total_amount' => 'decimal:2',
+        'subtotal_amount' => 'decimal:2',
+        'shipping_cost' => 'integer',
+        'shipping_destination_id' => 'integer',
     ];
 
     public function items(): HasMany

@@ -94,6 +94,7 @@ class StorefrontController extends Controller
                     'value' => (float) $discount->discount_value,
                 ] : null,
                 'variantTypes' => $product->variantTypes
+                    ->where('is_active', true)
                     ->map(function (ProductVariantType $type): array {
                         return [
                             'id' => $type->id,
