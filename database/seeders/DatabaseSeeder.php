@@ -14,6 +14,7 @@ class DatabaseSeeder extends Seeder
     public function run(): void
     {
         $this->call(SuperadminUserSeeder::class);
+        $this->call(ShippingCourierSeeder::class);
 
         $catIbu = CategoryProduct::firstOrCreate(['name' => 'Susu Hamil & Menyusui']);
         $catAnak = CategoryProduct::firstOrCreate(['name' => 'Susu Pertumbuhan Anak']);

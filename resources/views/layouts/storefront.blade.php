@@ -15,6 +15,8 @@
     @keydown.escape.window="$store.cart.handleEscape()"
     data-whatsapp-number="{{ preg_replace('/\D+/', '', (string) config('services.whatsapp.admin_number')) }}"
     data-cart-products-url="{{ route('cart.products') }}"
+    data-cart-shipping-destinations-url="{{ route('cart.shipping.destinations') }}"
+    data-cart-shipping-estimate-url="{{ route('cart.shipping.estimate') }}"
     data-checkout-url="{{ route('checkout.store') }}"
     class="font-sans text-gray-800 antialiased bg-gray-50 relative"
 >
@@ -549,6 +551,96 @@
                                     placeholder="Nama Jalan, No.Rumah, Kelurahan, Kecamatan, Kota, dan Kode Pos"
                                 ></textarea>
                             </div>
+
+                            <div class="space-y-3 rounded-xl border border-gray-200 bg-gray-50 p-4">
+                                <div>
+                                    <label for="cart-shipping-destination" class="mb-1.5 block text-sm font-medium text-gray-700">
+                                        Wilayah tujuan untuk estimasi ongkir
+                                    </label>
+                                    <p class="mb-2 text-xs leading-relaxed text-gray-500">
+                                        Cari kelurahan, kecamatan, kota, atau kode pos. Alamat lengkap di atas tetap dipakai untuk pengiriman.
+                                    </p>
+                                    <div class="relative">
+                                        <input
+                                            id="cart-shipping-destination"
+                                            type="search"
+                                            autocomplete="off"
+                                            x-model="$store.cart.destinationQuery"
+                                            @input.debounce.350ms="$store.cart.searchDestinations()"
+                                            @keydown.escape="$store.cart.destinationResults = []"
+                                            class="w-full rounded-md border-gray-300 text-sm shadow-sm focus:border-brand-dark focus:ring-brand-dark"
+                                            placeholder="Contoh: Depok, Sleman"
+                                        >
+                                        <div
+                                            x-cloak
+                                            x-show="$store.cart.destinationResults.length > 0"
+                                            class="absolute inset-x-0 top-full z-20 mt-1 max-h-52 overflow-y-auto rounded-lg border border-gray-200 bg-white py-1 shadow-lg"
+                                        >
+                                            <template x-for="destination in $store.cart.destinationResults" :key="destination.id">
+                                                <button
+                                                    type="button"
+                                                    @click="$store.cart.selectDestination(destination)"
+                                                    class="block w-full px-3 py-2 text-left text-sm text-gray-700 transition hover:bg-brand-light/40"
+                                                    x-text="destination.label"
+                                                ></button>
+                                            </template>
+                                        </div>
+                                    </div>
+                                    <p
+                                        x-show="$store.cart.destinationLoading"
+                                        class="mt-2 text-xs text-gray-500"
+                                    >Mencari wilayah...</p>
+                                    <p
+                                        x-show="$store.cart.destinationSearchError"
+                                        x-text="$store.cart.destinationSearchError"
+                                        class="mt-2 text-xs text-red-600"
+                                    ></p>
+                                    <p
+                                        x-show="$store.cart.destinationQuery.trim().length >= 3 && !$store.cart.destinationLoading && !$store.cart.destinationSearchError && !$store.cart.selectedDestination && $store.cart.destinationResults.length === 0"
+                                        class="mt-2 text-xs text-gray-500"
+                                    >Wilayah tidak ditemukan. Coba nama kecamatan, kota, atau kode pos.</p>
+                                    <p
+                                        x-show="$store.cart.selectedDestination"
+                                        x-text="$store.cart.selectedDestination ? 'Tujuan: ' + $store.cart.selectedDestination.label : ''"
+                                        class="mt-2 text-xs font-medium text-brand-dark"
+                                    ></p>
+                                </div>
+
+                                <button
+                                    type="button"
+                                    @click="$store.cart.estimateShipping()"
+                                    :disabled="!$store.cart.selectedDestination || $store.cart.shippingLoading || $store.cart.items.length === 0"
+                                    class="inline-flex w-full items-center justify-center gap-2 rounded-md border border-brand-dark px-4 py-2.5 text-sm font-semibold text-brand-dark transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
+                                >
+                                    <span x-show="!$store.cart.shippingLoading">Cek estimasi ongkir</span>
+                                    <span x-show="$store.cart.shippingLoading">Menghitung ongkir...</span>
+                                </button>
+
+                                <p
+                                    x-show="$store.cart.shippingError"
+                                    x-text="$store.cart.shippingError"
+                                    class="text-sm text-red-600"
+                                ></p>
+
+                                <div x-show="$store.cart.shippingRates.length > 0" class="space-y-2">
+                                    <p class="text-xs font-semibold uppercase tracking-wide text-gray-500">Pilih layanan pengiriman</p>
+                                    <template x-for="rate in $store.cart.shippingRates" :key="rate.key">
+                                        <button
+                                            type="button"
+                                            @click="$store.cart.selectShippingRate(rate)"
+                                            :aria-pressed="$store.cart.selectedShippingRateKey === rate.key"
+                                            :class="$store.cart.selectedShippingRateKey === rate.key ? 'border-brand-dark bg-white ring-1 ring-brand-dark' : 'border-gray-200 bg-white hover:border-gray-300'"
+                                            class="flex w-full items-center justify-between gap-3 rounded-lg border p-3 text-left transition"
+                                        >
+                                            <span>
+                                                <span class="block text-sm font-semibold text-gray-800" x-text="rate.courier + ' ' + rate.service"></span>
+                                                <span class="mt-0.5 block text-xs text-gray-500" x-text="(rate.description ? rate.description + ' · ' : '') + (rate.etd ? rate.etd + ' hari' : '')"></span>
+                                            </span>
+                                            <span class="shrink-0 text-sm font-bold text-brand-dark" x-text="'Rp ' + $store.cart.formatPrice(rate.cost)"></span>
+                                        </button>
+                                    </template>
+                                </div>
+                            </div>
                         </form>
                     </div>
                 </template>
@@ -568,11 +660,22 @@
                         x-text="$store.cart.totalQuantity + ' item'"
                     ></span>
                 </div>
-                <div class="mb-1 flex items-center justify-between text-sm">
+                <div class="mb-2 flex items-center justify-between text-sm">
                     <span class="text-gray-600">Subtotal produk</span>
                     <span class="font-semibold text-gray-900">Rp <span x-text="$store.cart.formatPrice($store.cart.subtotal)"></span></span>
                 </div>
-                <p class="mb-4 text-xs text-gray-500">Ongkir akan dikonfirmasi oleh admin melalui WhatsApp.</p>
+                <div class="mb-2 flex items-center justify-between text-sm">
+                    <span class="text-gray-600">Estimasi ongkir</span>
+                    <span
+                        class="font-semibold text-gray-900"
+                        x-text="$store.cart.selectedShippingRate ? 'Rp ' + $store.cart.formatPrice($store.cart.selectedShippingRate.cost) : 'Belum dihitung'"
+                    ></span>
+                </div>
+                <div class="mb-1 flex items-center justify-between border-t border-gray-100 pt-2 text-sm">
+                    <span class="font-semibold text-gray-700">Total estimasi</span>
+                    <span class="font-bold text-brand-dark">Rp <span x-text="$store.cart.formatPrice($store.cart.estimatedTotal)"></span></span>
+                </div>
+                <p class="mb-4 text-xs text-gray-500">Jika ongkir belum dipilih, admin akan mengonfirmasikannya melalui WhatsApp.</p>
                 <button
                     type="submit"
                     form="cart-checkout-form"

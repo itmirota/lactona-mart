@@ -57,9 +57,12 @@ class ProductDiscount extends Model
         $variants = $this->relationLoaded('sizeVariants')
             ? $this->getRelation('sizeVariants')
             : $this->sizeVariants()->get();
+        $variants->loadMissing('variantType');
 
         return $variants->contains(
             fn (ProductVariant $variant): bool => (int) $variant->pivot->product_id === $productId
+                && $variant->is_active
+                && $variant->variantType?->is_active
         );
     }
 
@@ -68,9 +71,12 @@ class ProductDiscount extends Model
         $variants = $this->relationLoaded('sizeVariants')
             ? $this->getRelation('sizeVariants')
             : $this->sizeVariants()->get();
+        $variants->loadMissing('variantType');
 
         $selectedSizeIds = $variants
-            ->filter(fn (ProductVariant $variant): bool => (int) $variant->pivot->product_id === (int) $sku->product_id)
+            ->filter(fn (ProductVariant $variant): bool => (int) $variant->pivot->product_id === (int) $sku->product_id
+                && $variant->is_active
+                && $variant->variantType?->is_active)
             ->modelKeys();
 
         // Tidak ada ukuran yang dipilih untuk produk ini: promo berlaku ke semua SKU.

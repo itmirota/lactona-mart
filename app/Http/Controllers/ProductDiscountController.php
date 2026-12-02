@@ -4,7 +4,6 @@ namespace App\Http\Controllers;
 
 use App\Models\Product;
 use App\Models\ProductDiscount;
-use App\Models\ProductSku;
 use App\Models\ProductVariant;
 use App\Services\ActivityLogger;
 use Carbon\CarbonImmutable;
@@ -27,10 +26,10 @@ class ProductDiscountController extends Controller
         }
 
         $discounts = ProductDiscount::with([
-                'products.skus.options.variantType',
-                'products.skus.options.variant',
-                'sizeVariants',
-            ])
+            'products.skus.options.variantType',
+            'products.skus.options.variant',
+            'sizeVariants.variantType',
+        ])
             ->when($filter === 'active', function ($query) use ($now): void {
                 $query->where('is_active', true)->where('starts_at', '<=', $now)
                     ->where(fn ($query) => $query->whereNull('ends_at')->orWhere('ends_at', '>=', $now));
@@ -53,6 +52,7 @@ class ProductDiscountController extends Controller
     private function productOptions()
     {
         return Product::with([
+            'variantTypes' => fn ($query) => $query->where('is_active', true),
             'variantTypes.variants' => fn ($query) => $query->where('is_active', true),
             'skus.options.variantType',
         ])->orderBy('name')->get();
@@ -230,7 +230,9 @@ class ProductDiscountController extends Controller
             }
 
             foreach ($variants as $variant) {
-                $isSize = mb_strtolower(trim((string) $variant->variantType?->name)) === 'ukuran';
+                $isSize = $variant->is_active
+                    && $variant->variantType?->is_active
+                    && mb_strtolower(trim((string) $variant->variantType?->name)) === 'ukuran';
                 $belongsToProduct = (int) $variant->variantType?->product_id === $productId;
 
                 if (! $isSize || ! $belongsToProduct) {
@@ -305,7 +307,7 @@ class ProductDiscountController extends Controller
      * Promo aktif pada produk yang sama tetap tidak boleh memiliki jadwal bertumpuk,
      * sekalipun pilihan ukuran kedua promo berbeda.
      *
-     * @param array<string, mixed> $validated
+     * @param  array<string, mixed>  $validated
      */
     private function assertNoScheduleOverlap(array $validated, bool $isActive, ?ProductDiscount $ignore = null): void
     {

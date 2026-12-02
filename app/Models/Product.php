@@ -31,6 +31,7 @@ class Product extends Model
     {
         return [
             'nutrition_facts' => 'array',
+            'weight_grams' => 'integer',
             'is_active' => 'boolean',
         ];
     }

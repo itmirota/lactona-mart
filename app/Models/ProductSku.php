@@ -13,6 +13,7 @@ class ProductSku extends Model
         'sku',
         'price',
         'stock',
+        'weight_grams',
         'is_active',
         'sort_order',
     ];
@@ -22,6 +23,7 @@ class ProductSku extends Model
         return [
             'price' => 'integer',
             'stock' => 'integer',
+            'weight_grams' => 'integer',
             'is_active' => 'boolean',
             'sort_order' => 'integer',
         ];
