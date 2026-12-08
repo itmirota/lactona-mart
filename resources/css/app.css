@@ -5,3 +5,102 @@
 [x-cloak] {
     display: none !important;
 }
+
+/* Admin Sidebar Scrollbar */
+#admin-sidebar nav::-webkit-scrollbar {
+    width: 4px;
+}
+
+#admin-sidebar nav::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+#admin-sidebar nav::-webkit-scrollbar-thumb {
+    background-color: #cbd5e1;
+    border-radius: 10px;
+}
+
+#admin-sidebar nav::-webkit-scrollbar-thumb:hover {
+    background-color: #94a3b8;
+}
+
+/* Sidebar Accordion */
+.sidebar-accordion-toggle {
+    cursor: pointer;
+}
+
+.sidebar-accordion-content {
+    overflow: hidden;
+}
+
+/* Hide accordion groups when sidebar is collapsed */
+@media (min-width: 768px) {
+    body.sidebar-collapsed .sidebar-accordion-toggle {
+        display: none;
+    }
+
+    body.sidebar-collapsed .sidebar-accordion-content {
+        display: none !important;
+    }
+}
+
+/* Admin Sidebar Transition */
+#admin-sidebar {
+    transition: width 300ms ease, transform 300ms ease;
+}
+
+.admin-main {
+    transition: padding-left 300ms ease;
+}
+
+/* Sidebar Collapsed - Desktop */
+@media (min-width: 768px) {
+    body.sidebar-collapsed #admin-sidebar {
+        width: 5rem;
+    }
+
+    body.sidebar-collapsed .admin-main {
+        padding-left: 5rem;
+    }
+
+    body.sidebar-collapsed .sidebar-label,
+    body.sidebar-collapsed .sidebar-section-label {
+        display: none;
+    }
+
+    body.sidebar-collapsed .sidebar-collapsed-logo {
+        display: block;
+    }
+
+    body.sidebar-collapsed #admin-sidebar .sidebar-logo {
+        justify-content: center;
+        padding-left: 0;
+        padding-right: 0;
+    }
+
+    body.sidebar-collapsed #admin-sidebar nav {
+        padding-left: 0.75rem;
+        padding-right: 0.75rem;
+    }
+
+    body.sidebar-collapsed #admin-sidebar nav a {
+        justify-content: center;
+        padding-left: 0;
+        padding-right: 0;
+    }
+
+    body.sidebar-collapsed #admin-sidebar .sidebar-footer {
+        padding: 0.75rem;
+    }
+
+    body.sidebar-collapsed #admin-sidebar .sidebar-footer > div {
+        display: flex;
+        justify-content: center;
+        padding: 0.75rem 0;
+    }
+}
+
+/* Alpine.js Cloak */
+[x-cloak] {
+    display: none !important;
+}

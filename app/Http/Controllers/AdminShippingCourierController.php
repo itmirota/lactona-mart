@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\ShippingCourier;
+use App\Services\ActivityLogger;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -37,10 +38,57 @@ class AdminShippingCourierController extends Controller
         ]);
 
         DB::transaction(function () use ($validated): void {
+            $couriers = ShippingCourier::query()
+                ->orderBy('sort_order')
+                ->orderBy('name')
+                ->get(['code', 'name', 'is_enabled']);
+
+            $oldEnabledCouriers = $couriers
+                ->where('is_enabled', true)
+                ->map(fn (ShippingCourier $courier): array => [
+                    'code' => $courier->code,
+                    'name' => $courier->name,
+                ])
+                ->values();
+
+            $newEnabledCouriers = $couriers
+                ->filter(fn (ShippingCourier $courier): bool => in_array(
+                    $courier->code,
+                    $validated['couriers'],
+                    true
+                ))
+                ->map(fn (ShippingCourier $courier): array => [
+                    'code' => $courier->code,
+                    'name' => $courier->name,
+                ])
+                ->values();
+
+            if ($oldEnabledCouriers->pluck('code')->all() === $newEnabledCouriers->pluck('code')->all()) {
+                return;
+            }
+
             ShippingCourier::query()->update(['is_enabled' => false]);
             ShippingCourier::query()
                 ->whereIn('code', $validated['couriers'])
                 ->update(['is_enabled' => true]);
+
+            $oldNames = $oldEnabledCouriers->pluck('name')->join(', ') ?: 'tidak ada';
+            $newNames = $newEnabledCouriers->pluck('name')->join(', ');
+
+            ActivityLogger::log(
+                'updated',
+                'Pengaturan Ekspedisi',
+                "Mengubah ekspedisi yang ditampilkan kepada customer dari {$oldNames} menjadi {$newNames}",
+                null,
+                [
+                    'old' => [
+                        'enabled_couriers' => $oldEnabledCouriers->all(),
+                    ],
+                    'new' => [
+                        'enabled_couriers' => $newEnabledCouriers->all(),
+                    ],
+                ]
+            );
         });
 
         return redirect()

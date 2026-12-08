@@ -4,12 +4,14 @@ namespace App\Http\Controllers;
 
 use App\Models\Order;
 use App\Models\Product;
+use App\Models\ShippingOrigin;
 use App\Services\RajaOngkirService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
 class CheckoutController extends Controller
@@ -28,6 +30,11 @@ class CheckoutController extends Controller
             'items.*.quantity' => ['required', 'integer', 'min:1'],
             'items.*.variants' => ['nullable', 'array'],
             'items.*.variants.*' => ['required', 'integer'],
+            'shipping_origin_id' => [
+                'required',
+                'integer',
+                Rule::exists('shipping_origins', 'id')->where('is_active', true),
+            ],
             'shipping_quote_token' => ['nullable', 'string', 'max:100'],
             'shipping_rate_key' => ['nullable', 'string', 'max:100'],
         ]);
@@ -183,7 +190,36 @@ class CheckoutController extends Controller
                 'etd' => null,
                 'destination_id' => null,
                 'destination' => null,
+                'origin_id' => null,
+                'origin_name' => null,
+                'origin_address' => null,
+                'origin_area_id' => null,
+                'origin_destination' => null,
             ];
+            $selectedOriginId = $validated['shipping_origin_id'] ?? null;
+
+            if ($selectedOriginId !== null) {
+                $selectedOrigin = ShippingOrigin::query()
+                    ->where('is_active', true)
+                    ->lockForUpdate()
+                    ->find((int) $selectedOriginId);
+
+                if (! $selectedOrigin) {
+                    throw ValidationException::withMessages([
+                        'shipping_origin_id' => 'Lokasi pengiriman sudah tidak aktif. Pilih lokasi lain.',
+                    ]);
+                }
+
+                $shippingDetails = [
+                    ...$shippingDetails,
+                    'origin_id' => (int) $selectedOrigin->id,
+                    'origin_name' => $selectedOrigin->name,
+                    'origin_address' => $selectedOrigin->address,
+                    'origin_area_id' => $selectedOrigin->rajaongkir_destination_id,
+                    'origin_destination' => $selectedOrigin->rajaongkir_destination,
+                ];
+            }
+
             $quoteToken = $validated['shipping_quote_token'] ?? null;
             $rateKey = $validated['shipping_rate_key'] ?? null;
 
@@ -198,6 +234,8 @@ class CheckoutController extends Controller
 
                 if (! is_array($quote)
                     || ! $hasCompleteWeights
+                    || ! is_numeric($quote['origin_id'] ?? null)
+                    || ! is_numeric($quote['origin_area_id'] ?? null)
                     || ! is_numeric($quote['destination_id'] ?? null)
                     || ! is_numeric($quote['weight_grams'] ?? null)) {
                     throw ValidationException::withMessages([
@@ -205,10 +243,28 @@ class CheckoutController extends Controller
                     ]);
                 }
 
+                $quotedOrigin = ShippingOrigin::query()
+                    ->where('is_active', true)
+                    ->lockForUpdate()
+                    ->find((int) $quote['origin_id']);
+
+                if (! $quotedOrigin
+                    || (int) $selectedOriginId !== (int) $quotedOrigin->id
+                    || ! hash_equals(
+                        (string) ($quote['origin_fingerprint'] ?? ''),
+                        $this->rajaOngkir->originFingerprint($quotedOrigin)
+                    )) {
+                    throw ValidationException::withMessages([
+                        'shipping' => 'Lokasi asal berubah setelah ongkir dihitung. Pilih lokasi dan hitung ulang ongkir.',
+                    ]);
+                }
+
                 $currentFingerprint = $this->rajaOngkir->cartFingerprint(
                     $normalizedCartItems,
                     (int) $quote['destination_id'],
-                    $quoteTotalWeightGrams
+                    $quoteTotalWeightGrams,
+                    (int) $quote['origin_id'],
+                    (int) $quote['origin_area_id']
                 );
 
                 if (! hash_equals((string) ($quote['fingerprint'] ?? ''), $currentFingerprint)
@@ -233,6 +289,11 @@ class CheckoutController extends Controller
                     'etd' => (string) $selectedRate['etd'],
                     'destination_id' => (int) $quote['destination_id'],
                     'destination' => (string) ($quote['destination_label'] ?? ''),
+                    'origin_id' => (int) $quote['origin_id'],
+                    'origin_name' => (string) ($quote['origin_name'] ?? ''),
+                    'origin_address' => (string) ($quote['origin_address'] ?? ''),
+                    'origin_area_id' => (int) $quote['origin_area_id'],
+                    'origin_destination' => (string) ($quote['origin_destination'] ?? ''),
                 ];
             }
 
@@ -251,6 +312,11 @@ class CheckoutController extends Controller
                 'shipping_etd' => $shippingDetails['etd'],
                 'shipping_destination_id' => $shippingDetails['destination_id'],
                 'shipping_destination' => $shippingDetails['destination'],
+                'shipping_origin_id' => $shippingDetails['origin_id'],
+                'shipping_origin_name' => $shippingDetails['origin_name'],
+                'shipping_origin_address' => $shippingDetails['origin_address'],
+                'shipping_origin_destination_id' => $shippingDetails['origin_area_id'],
+                'shipping_origin_destination' => $shippingDetails['origin_destination'],
                 'total_amount' => $totalAmount,
                 'status' => 'Menunggu Konfirmasi',
             ]);
@@ -290,6 +356,9 @@ class CheckoutController extends Controller
             'shipping_service' => $order->shipping_service,
             'shipping_etd' => $order->shipping_etd,
             'shipping_destination' => $order->shipping_destination,
+            'shipping_origin_name' => $order->shipping_origin_name,
+            'shipping_origin_address' => $order->shipping_origin_address,
+            'shipping_origin_destination' => $order->shipping_origin_destination,
             'total_amount' => (float) $order->total_amount,
             'items' => $order->items->map(fn ($orderItem): array => [
                 'product_name' => $orderItem->product_name,

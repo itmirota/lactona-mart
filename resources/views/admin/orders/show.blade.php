@@ -167,6 +167,20 @@
         </div>
 
         <div class="border-t border-slate-100 bg-slate-50 px-6 py-5">
+            @if ($order->shipping_origin_name)
+                <div class="mb-3 flex items-start justify-between gap-4 text-sm">
+                    <span class="font-semibold text-slate-600">Dikirim dari</span>
+                    <span class="text-right font-semibold text-slate-800">
+                        {{ $order->shipping_origin_name }}
+                        @if ($order->shipping_origin_destination)
+                            <span class="block text-xs font-normal text-slate-500">{{ $order->shipping_origin_destination }}</span>
+                        @endif
+                        @if ($order->shipping_origin_address)
+                            <span class="mt-1 block max-w-xs whitespace-pre-line text-xs font-normal text-slate-500">{{ $order->shipping_origin_address }}</span>
+                        @endif
+                    </span>
+                </div>
+            @endif
             <div class="flex items-center justify-between gap-4 text-sm">
                 <span class="font-semibold text-slate-600">
                     Subtotal Produk

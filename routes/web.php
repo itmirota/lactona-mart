@@ -2,7 +2,9 @@
 
 use App\Http\Controllers\ActivityLogController;
 use App\Http\Controllers\AdminOrderController;
+use App\Http\Controllers\AdminRolePermissionController;
 use App\Http\Controllers\AdminShippingCourierController;
+use App\Http\Controllers\AdminShippingOriginController;
 use App\Http\Controllers\AdminUserController;
 use App\Http\Controllers\CategoryProductController;
 use App\Http\Controllers\CheckoutController;
@@ -21,6 +23,9 @@ Route::get('/keranjang/produk', [StorefrontController::class, 'cartProducts'])->
 Route::get('/keranjang/wilayah', [RajaOngkirShippingController::class, 'destinations'])
     ->middleware('throttle:30,1')
     ->name('cart.shipping.destinations');
+Route::get('/keranjang/lokasi-pengiriman', [RajaOngkirShippingController::class, 'origins'])
+    ->middleware('throttle:60,1')
+    ->name('cart.shipping.origins');
 Route::post('/keranjang/cek-ongkir', [RajaOngkirShippingController::class, 'estimate'])
     ->middleware('throttle:10,1')
     ->name('cart.shipping.estimate');
@@ -106,6 +111,15 @@ Route::prefix('lactonaAdmin')->middleware(['auth', 'active'])->group(function ()
         Route::delete('/{user}', [AdminUserController::class, 'destroy'])->name('destroy');
     });
 
+    Route::prefix('roles')
+        ->middleware('role:superadmin')
+        ->name('admin.roles.')
+        ->group(function () {
+            Route::get('/', [AdminRolePermissionController::class, 'index'])->name('index');
+            Route::get('/{roleName}/edit', [AdminRolePermissionController::class, 'edit'])->name('edit');
+            Route::put('/{roleName}', [AdminRolePermissionController::class, 'update'])->name('update');
+        });
+
     Route::prefix('activity-logs')
         ->middleware('can:activity-logs.view')
         ->name('admin.activity-logs.')
@@ -120,6 +134,24 @@ Route::prefix('lactonaAdmin')->middleware(['auth', 'active'])->group(function ()
         ->group(function () {
             Route::get('/', [AdminShippingCourierController::class, 'index'])->name('index');
             Route::put('/', [AdminShippingCourierController::class, 'update'])->name('update');
+        });
+
+    Route::prefix('pengaturan/lokasi-pengiriman')
+        ->middleware('can:shipping-origins.manage')
+        ->name('admin.shipping-origins.')
+        ->group(function () {
+            Route::get('/', [AdminShippingOriginController::class, 'index'])->name('index');
+            Route::get('/create', [AdminShippingOriginController::class, 'create'])->name('create');
+            Route::post('/', [AdminShippingOriginController::class, 'store'])->name('store');
+            Route::get('/{shippingOrigin}/edit', [AdminShippingOriginController::class, 'edit'])
+                ->whereNumber('shippingOrigin')
+                ->name('edit');
+            Route::put('/{shippingOrigin}', [AdminShippingOriginController::class, 'update'])
+                ->whereNumber('shippingOrigin')
+                ->name('update');
+            Route::delete('/{shippingOrigin}', [AdminShippingOriginController::class, 'destroy'])
+                ->whereNumber('shippingOrigin')
+                ->name('destroy');
         });
 });
 

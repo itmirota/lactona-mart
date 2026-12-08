@@ -16,6 +16,7 @@
     data-whatsapp-number="{{ preg_replace('/\D+/', '', (string) config('services.whatsapp.admin_number')) }}"
     data-cart-products-url="{{ route('cart.products') }}"
     data-cart-shipping-destinations-url="{{ route('cart.shipping.destinations') }}"
+    data-cart-shipping-origins-url="{{ route('cart.shipping.origins') }}"
     data-cart-shipping-estimate-url="{{ route('cart.shipping.estimate') }}"
     data-checkout-url="{{ route('checkout.store') }}"
     class="font-sans text-gray-800 antialiased bg-gray-50 relative"
@@ -24,12 +25,6 @@
     <div class="bg-brand-dark text-white text-xs px-8 py-2 flex justify-between items-center opacity-95">
         <div class="hidden md:block">
             <!-- <span class="mr-2">🚚</span> Free Shipping on Orders Over $50 -->
-        </div>
-        <div class="flex space-x-4">
-            <!-- <a href="#" class="hover:text-gray-300">Track Order</a> -->
-            <a href="#" class="hover:text-gray-300">FAQ</a>
-            <!-- <a href="#" class="hover:text-gray-300">Store Locator</a> -->
-            <a href="#" class="hover:text-gray-300">Contact Us</a>
         </div>
     </div>
 
@@ -554,6 +549,42 @@
 
                             <div class="space-y-3 rounded-xl border border-gray-200 bg-gray-50 p-4">
                                 <div>
+                                    <label for="cart-shipping-origin" class="mb-1.5 block text-sm font-medium text-gray-700">
+                                        Lokasi asal pengiriman
+                                    </label>
+                                    <p class="mb-2 text-xs leading-relaxed text-gray-500">
+                                        Pilih lokasi tempat pesanan akan dikirim. Pilihan ini memengaruhi estimasi ongkir.
+                                    </p>
+                                    <select
+                                        id="cart-shipping-origin"
+                                        x-model="$store.cart.selectedShippingOriginId"
+                                        @change="$store.cart.selectShippingOrigin($event.target.value)"
+                                        :disabled="$store.cart.shippingOriginsLoading || $store.cart.shippingOrigins.length === 0"
+                                        class="w-full rounded-md border-gray-300 text-sm shadow-sm focus:border-brand-dark focus:ring-brand-dark disabled:bg-gray-100"
+                                    >
+                                        <option value="">Pilih lokasi pengiriman</option>
+                                        <template x-for="origin in $store.cart.shippingOrigins" :key="origin.id">
+                                            <option
+                                                :value="String(origin.id)"
+                                                x-text="origin.destination && !origin.name.toLowerCase().includes(origin.destination.toLowerCase()) ? origin.name + ' · ' + origin.destination : origin.name"
+                                            ></option>
+                                        </template>
+                                    </select>
+                                    <p x-show="$store.cart.shippingOriginsLoading" class="mt-2 text-xs text-gray-500">
+                                        Memuat lokasi pengiriman...
+                                    </p>
+                                    <p
+                                        x-show="$store.cart.shippingOriginsError"
+                                        x-text="$store.cart.shippingOriginsError"
+                                        class="mt-2 text-xs text-red-600"
+                                    ></p>
+                                    <p
+                                        x-show="!$store.cart.shippingOriginsLoading && !$store.cart.shippingOriginsError && $store.cart.shippingOriginsLoaded && $store.cart.shippingOrigins.length === 0"
+                                        class="mt-2 text-xs text-gray-500"
+                                    >Lokasi pengiriman belum tersedia. Silakan hubungi admin.</p>
+                                </div>
+
+                                <div>
                                     <label for="cart-shipping-destination" class="mb-1.5 block text-sm font-medium text-gray-700">
                                         Wilayah tujuan untuk estimasi ongkir
                                     </label>
@@ -609,7 +640,7 @@
                                 <button
                                     type="button"
                                     @click="$store.cart.estimateShipping()"
-                                    :disabled="!$store.cart.selectedDestination || $store.cart.shippingLoading || $store.cart.items.length === 0"
+                                    :disabled="!$store.cart.selectedShippingOriginId || !$store.cart.selectedDestination || $store.cart.shippingLoading || $store.cart.items.length === 0"
                                     class="inline-flex w-full items-center justify-center gap-2 rounded-md border border-brand-dark px-4 py-2.5 text-sm font-semibold text-brand-dark transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
                                 >
                                     <span x-show="!$store.cart.shippingLoading">Cek estimasi ongkir</span>
@@ -679,7 +710,7 @@
                 <button
                     type="submit"
                     form="cart-checkout-form"
-                    :disabled="$store.cart.items.length === 0 || !$store.cart.whatsappNumber"
+                    :disabled="$store.cart.items.length === 0 || !$store.cart.whatsappNumber || !$store.cart.selectedShippingOriginId"
                     class="flex w-full items-center justify-center gap-2 rounded-md bg-brand-dark px-5 py-3.5 text-sm font-bold text-white transition hover:bg-brand-teal focus:outline-none focus:ring-2 focus:ring-brand-dark focus:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                 >
                     <svg class="h-5 w-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
