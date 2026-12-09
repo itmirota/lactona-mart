@@ -1,14 +1,14 @@
 @extends('layouts.admin')
 
-@section('title', 'Edit Admin')
-@section('page-heading', 'Edit Admin')
+@section('title', 'Edit Akun')
+@section('page-heading', 'Edit Akun')
 
 @section('content')
 <div class="mx-auto max-w-3xl">
     <div class="mb-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-            <h1 class="text-2xl font-bold text-slate-900">Edit Akun Admin</h1>
-            <p class="mt-1 text-sm text-slate-500">Peran akun tetap Admin dan tidak dapat diubah dari form ini.</p>
+            <h1 class="text-2xl font-bold text-slate-900">Edit Akun Dashboard</h1>
+            <p class="mt-1 text-sm text-slate-500">Ubah kategori untuk memperbarui menu yang dapat diakses akun.</p>
         </div>
         <a href="{{ route('admin.users.index') }}" class="text-sm font-medium text-brand-dark hover:text-brand-accent">Kembali ke daftar</a>
     </div>
@@ -37,6 +37,17 @@
             <label for="email" class="mb-1 block text-sm font-medium text-slate-700">Email</label>
             <input id="email" name="email" type="email" value="{{ old('email', $user->email) }}" required maxlength="255" autocomplete="email" class="w-full rounded-lg border-slate-300 focus:border-brand-dark focus:ring-brand-dark">
             @error('email') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
+        </div>
+
+        <div>
+            <label for="role" class="mb-1 block text-sm font-medium text-slate-700">Kategori akses</label>
+            <select id="role" name="role" required class="w-full rounded-lg border-slate-300 focus:border-brand-dark focus:ring-brand-dark">
+                @foreach ($roles as $roleName => $roleLabel)
+                    <option value="{{ $roleName }}" @selected(old('role', $user->getRoleNames()->first()) === $roleName)>{{ $roleLabel }}</option>
+                @endforeach
+            </select>
+            <p class="mt-1 text-xs text-slate-500">Menu yang dapat dibuka akun mengikuti hak akses kategori ini.</p>
+            @error('role') <p class="mt-1 text-sm text-red-600">{{ $message }}</p> @enderror
         </div>
 
         <div>

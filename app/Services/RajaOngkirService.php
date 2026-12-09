@@ -3,8 +3,10 @@
 namespace App\Services;
 
 use App\Models\ShippingCourier;
+use App\Models\ShippingOrigin;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 class RajaOngkirService
@@ -12,8 +14,13 @@ class RajaOngkirService
     /**
      * @param  array<int, array{product_id: int, sku_id: int, quantity: int}>  $items
      */
-    public function cartFingerprint(array $items, int $destinationId, int $weightGrams): string
-    {
+    public function cartFingerprint(
+        array $items,
+        int $destinationId,
+        int $weightGrams,
+        int $originId,
+        int $originAreaId
+    ): string {
         $normalizedItems = array_map(fn (array $item): array => [
             'product_id' => (int) $item['product_id'],
             'sku_id' => (int) $item['sku_id'],
@@ -33,7 +40,22 @@ class RajaOngkirService
         return hash('sha256', json_encode([
             'destination_id' => $destinationId,
             'weight_grams' => $weightGrams,
+            'origin_id' => $originId,
+            'origin_area_id' => $originAreaId,
             'items' => $normalizedItems,
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    public function originFingerprint(ShippingOrigin $origin): string
+    {
+        return hash('sha256', json_encode([
+            'id' => (int) $origin->id,
+            'name' => $origin->name,
+            'address' => $origin->address,
+            'destination_id' => $origin->rajaongkir_destination_id,
+            'destination' => $origin->rajaongkir_destination,
+            'query' => $origin->rajaongkir_query,
+            'is_active' => (bool) $origin->is_active,
         ], JSON_THROW_ON_ERROR));
     }
 
@@ -61,6 +83,12 @@ class RajaOngkirService
                 ]);
 
             if (! $response->successful() || $response->json('meta.status') === 'error') {
+                Log::warning('RajaOngkir destination search returned an error.', [
+                    'http_status' => $response->status(),
+                    'provider_code' => $response->json('meta.code'),
+                    'provider_message' => mb_substr((string) $response->json('meta.message', ''), 0, 250),
+                ]);
+
                 throw new RuntimeException('RajaOngkir destination search failed.');
             }
 
@@ -89,11 +117,10 @@ class RajaOngkirService
     }
 
     /** @return array<int, array{key: string, courier: string, courier_code: string, service: string, description: string, cost: int, etd: string}> */
-    public function calculateRates(int $destinationId, int $weightGrams): array
+    public function calculateRates(int $originAreaId, int $destinationId, int $weightGrams): array
     {
         $this->ensureApiKeyIsConfigured();
 
-        $originId = $this->resolveOriginId();
         $enabledCourierCodes = ShippingCourier::query()
             ->where('is_enabled', true)
             ->orderBy('sort_order')
@@ -111,7 +138,7 @@ class RajaOngkirService
             ->connectTimeout(5)
             ->timeout(15)
             ->post($this->baseUrl().'/calculate/domestic-cost', [
-                'origin' => $originId,
+                'origin' => $originAreaId,
                 'destination' => $destinationId,
                 'weight' => $weightGrams,
                 'courier' => $enabledCourierCodes->implode(':'),
@@ -119,6 +146,24 @@ class RajaOngkirService
             ]);
 
         if (! $response->successful() || $response->json('meta.status') === 'error') {
+            $providerMessage = trim((string) $response->json('meta.message', ''));
+            $providerCode = $response->json('meta.code');
+
+            Log::warning('RajaOngkir rate calculation returned an error.', [
+                'http_status' => $response->status(),
+                'provider_code' => $providerCode,
+                'provider_message' => mb_substr($providerMessage, 0, 250),
+                'origin_area_id' => $originAreaId,
+                'destination_id' => $destinationId,
+                'weight_grams' => $weightGrams,
+                'couriers' => $enabledCourierCodes->all(),
+            ]);
+
+            if ((int) $providerCode === 400
+                && str_contains(mb_strtolower($providerMessage), 'not found')) {
+                return [];
+            }
+
             throw new RuntimeException('RajaOngkir rate calculation failed.');
         }
 
@@ -157,27 +202,28 @@ class RajaOngkirService
     public function isConfigured(): bool
     {
         return filled(config('services.rajaongkir.key'))
-            && (
-                (is_numeric(config('services.rajaongkir.origin_id'))
-                    && (int) config('services.rajaongkir.origin_id') > 0)
-                || filled(config('services.rajaongkir.origin_query'))
-            );
+            && ShippingOrigin::query()->where('is_active', true)->exists();
     }
 
-    private function resolveOriginId(): int
+    public function resolveOriginId(ShippingOrigin $origin): int
     {
-        $configuredId = config('services.rajaongkir.origin_id');
+        $configuredId = $origin->rajaongkir_destination_id;
 
         if (is_numeric($configuredId) && (int) $configuredId > 0) {
             return (int) $configuredId;
         }
 
-        $originQuery = trim((string) config('services.rajaongkir.origin_query'));
+        $originQuery = trim((string) $origin->rajaongkir_query);
 
         if ($originQuery === '') {
             throw new RuntimeException('RajaOngkir origin location is not configured.');
         }
 
+        return $this->resolveOriginQuery($originQuery);
+    }
+
+    private function resolveOriginQuery(string $originQuery): int
+    {
         $destinations = collect($this->searchDestinations($originQuery));
 
         if ($destinations->count() === 1) {

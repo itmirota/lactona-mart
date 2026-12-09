@@ -7,8 +7,10 @@ use App\Services\ActivityLogger;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\View\View;
+use Spatie\Permission\Models\Role;
 
 class AdminUserController extends Controller
 {
@@ -18,9 +20,14 @@ class AdminUserController extends Controller
 
         $users = User::query()
             ->whereHas('roles', function (Builder $query): void {
-                $query->where('name', User::ROLE_ADMIN)
+                $query->whereIn('name', array_keys(config('admin.roles', [])))
                     ->where('guard_name', 'web');
             })
+            ->whereDoesntHave('roles', function (Builder $query): void {
+                $query->where('name', User::ROLE_SUPERADMIN)
+                    ->where('guard_name', 'web');
+            })
+            ->with('roles')
             ->when($search !== '', function (Builder $query) use ($search): void {
                 $query->where(function (Builder $query) use ($search): void {
                     $query->where('name', 'like', "%{$search}%")
@@ -36,7 +43,9 @@ class AdminUserController extends Controller
 
     public function create(): View
     {
-        return view('admin.users.create');
+        $roles = $this->roleOptions();
+
+        return view('admin.users.create', compact('roles'));
     }
 
     public function store(Request $request): RedirectResponse
@@ -45,42 +54,48 @@ class AdminUserController extends Controller
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')],
             'password' => ['required', 'string', 'min:8', 'confirmed'],
+            'role' => ['required', 'string', Rule::in(array_keys($this->roleOptions()))],
         ]);
 
+        $roleName = $validated['role'];
+        unset($validated['role']);
+
         $user = User::create($validated);
-        $user->assignRole(User::ROLE_ADMIN);
+        $user->assignRole($roleName);
 
         ActivityLogger::log(
             'created',
-            'Akun Admin',
-            "Membuat akun admin {$user->name}",
+            'Akun Dashboard',
+            "Membuat akun dashboard {$user->name}",
             $user,
             [
                 'name' => $user->name,
                 'email' => $user->email,
-                'role' => User::ROLE_ADMIN,
+                'role' => $roleName,
             ]
         );
 
         return redirect()
             ->route('admin.users.index')
-            ->with('success', 'Akun admin berhasil dibuat.');
+            ->with('success', 'Akun dashboard berhasil dibuat.');
     }
 
     public function edit(User $user): View
     {
-        $this->ensureManagedAdmin($user);
+        $this->ensureManagedRoleUser($user);
+        $roles = $this->roleOptions();
 
-        return view('admin.users.edit', compact('user'));
+        return view('admin.users.edit', compact('user', 'roles'));
     }
 
     public function update(Request $request, User $user): RedirectResponse
     {
-        $this->ensureManagedAdmin($user);
+        $this->ensureManagedRoleUser($user);
 
         $oldData = [
             'name' => $user->name,
             'email' => $user->email,
+            'role' => $user->getRoleNames()->first(),
             'is_active' => $user->is_active,
         ];
 
@@ -89,6 +104,7 @@ class AdminUserController extends Controller
             'email' => ['required', 'string', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user)],
             'password' => ['nullable', 'string', 'min:8', 'confirmed'],
             'is_active' => ['required', 'boolean'],
+            'role' => ['required', 'string', Rule::in(array_keys($this->roleOptions()))],
         ]);
 
         $user->name = $validated['name'];
@@ -100,17 +116,19 @@ class AdminUserController extends Controller
         }
 
         $user->save();
+        $user->syncRoles($validated['role']);
 
         ActivityLogger::log(
             'updated',
-            'Akun Admin',
-            "Memperbarui akun admin {$user->name}",
+            'Akun Dashboard',
+            "Memperbarui akun dashboard {$user->name}",
             $user,
             [
                 'old' => $oldData,
                 'new' => [
                     'name' => $user->name,
                     'email' => $user->email,
+                    'role' => $validated['role'],
                     'is_active' => $user->is_active,
                 ],
             ]
@@ -118,17 +136,17 @@ class AdminUserController extends Controller
 
         return redirect()
             ->route('admin.users.index')
-            ->with('success', 'Akun admin berhasil diperbarui.');
+            ->with('success', 'Akun dashboard berhasil diperbarui.');
     }
 
     public function destroy(User $user): RedirectResponse
     {
-        $this->ensureManagedAdmin($user);
+        $this->ensureManagedRoleUser($user);
 
         ActivityLogger::log(
             'deleted',
-            'Akun Admin',
-            "Menghapus akun admin {$user->name}",
+            'Akun Dashboard',
+            "Menghapus akun dashboard {$user->name}",
             $user,
             [
                 'name' => $user->name,
@@ -140,11 +158,31 @@ class AdminUserController extends Controller
 
         return redirect()
             ->route('admin.users.index')
-            ->with('success', 'Akun admin berhasil dihapus.');
+            ->with('success', 'Akun dashboard berhasil dihapus.');
     }
 
-    private function ensureManagedAdmin(User $user): void
+    private function ensureManagedRoleUser(User $user): void
     {
-        abort_unless($user->hasRole(User::ROLE_ADMIN), 404);
+        abort_unless(
+            ! $user->hasRole(User::ROLE_SUPERADMIN)
+                && $user->hasAnyRole(array_keys(config('admin.roles', []))),
+            404
+        );
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    private function roleOptions(): array
+    {
+        return Role::query()
+            ->where('guard_name', 'web')
+            ->whereIn('name', array_keys(config('admin.roles', [])))
+            ->orderBy('name')
+            ->get()
+            ->mapWithKeys(fn (Role $role): array => [
+                $role->name => config('admin.roles.'.$role->name, Str::headline($role->name)),
+            ])
+            ->all();
     }
 }

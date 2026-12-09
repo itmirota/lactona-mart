@@ -19,6 +19,11 @@ class Order extends Model
         'shipping_etd',
         'shipping_destination_id',
         'shipping_destination',
+        'shipping_origin_id',
+        'shipping_origin_name',
+        'shipping_origin_address',
+        'shipping_origin_destination_id',
+        'shipping_origin_destination',
         'total_amount',
         'status',
     ];
@@ -28,6 +33,8 @@ class Order extends Model
         'subtotal_amount' => 'decimal:2',
         'shipping_cost' => 'integer',
         'shipping_destination_id' => 'integer',
+        'shipping_origin_id' => 'integer',
+        'shipping_origin_destination_id' => 'integer',
     ];
 
     public function items(): HasMany

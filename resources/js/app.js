@@ -12,6 +12,7 @@ Alpine.store('cart', {
     whatsappNumber: document.body?.dataset.whatsappNumber ?? '',
     productsUrl: document.body?.dataset.cartProductsUrl ?? '',
     destinationsUrl: document.body?.dataset.cartShippingDestinationsUrl ?? '',
+    shippingOriginsUrl: document.body?.dataset.cartShippingOriginsUrl ?? '',
     shippingEstimateUrl: document.body?.dataset.cartShippingEstimateUrl ?? '',
     addProductsOpen: false,
     addableProducts: [],
@@ -27,6 +28,11 @@ Alpine.store('cart', {
     destinationLoading: false,
     destinationSearchError: '',
     destinationSearchSequence: 0,
+    shippingOrigins: [],
+    shippingOriginsLoaded: false,
+    shippingOriginsLoading: false,
+    shippingOriginsError: '',
+    selectedShippingOriginId: '',
     shippingRates: [],
     selectedShippingRateKey: '',
     shippingQuoteToken: '',
@@ -101,6 +107,7 @@ Alpine.store('cart', {
         }
 
         this.isOpen = true;
+        this.loadShippingOrigins();
 
         window.requestAnimationFrame(() => {
             document.getElementById('cart-drawer-panel')?.focus();
@@ -252,6 +259,57 @@ Alpine.store('cart', {
         this.shippingError = '';
     },
 
+    async loadShippingOrigins() {
+        if (this.shippingOriginsLoaded || this.shippingOriginsLoading) {
+            return;
+        }
+
+        this.shippingOriginsLoading = true;
+        this.shippingOriginsError = '';
+
+        try {
+            const response = await fetch(this.shippingOriginsUrl, {
+                headers: {
+                    Accept: 'application/json',
+                },
+                credentials: 'same-origin',
+            });
+            const result = await response.json();
+
+            if (!response.ok) {
+                throw new Error(result.message || 'Daftar lokasi pengiriman belum dapat dimuat.');
+            }
+
+            this.shippingOrigins = Array.isArray(result.origins)
+                ? result.origins
+                : [];
+
+            const selectedOriginIsAvailable = this.shippingOrigins.some(
+                origin => String(origin.id) === String(this.selectedShippingOriginId)
+            );
+
+            if (!selectedOriginIsAvailable) {
+                const defaultOrigin = this.shippingOrigins.find(origin => origin.is_default)
+                    || this.shippingOrigins[0];
+
+                this.selectedShippingOriginId = defaultOrigin
+                    ? String(defaultOrigin.id)
+                    : '';
+            }
+
+            this.shippingOriginsLoaded = true;
+        } catch (error) {
+            this.shippingOriginsError = error.message || 'Daftar lokasi pengiriman gagal dimuat.';
+        } finally {
+            this.shippingOriginsLoading = false;
+        }
+    },
+
+    selectShippingOrigin(originId) {
+        this.selectedShippingOriginId = String(originId || '');
+        this.invalidateShippingEstimate();
+    },
+
     async searchDestinations() {
         const query = this.destinationQuery.trim();
         const searchSequence = ++this.destinationSearchSequence;
@@ -315,6 +373,12 @@ Alpine.store('cart', {
     },
 
     async estimateShipping() {
+        if (!this.selectedShippingOriginId) {
+            this.shippingError = 'Pilih lokasi asal pengiriman terlebih dahulu.';
+
+            return;
+        }
+
         if (!this.selectedDestination) {
             this.shippingError = 'Pilih wilayah tujuan dari hasil pencarian terlebih dahulu.';
 
@@ -343,6 +407,7 @@ Alpine.store('cart', {
                 },
                 credentials: 'same-origin',
                 body: JSON.stringify({
+                    origin_id: Number(this.selectedShippingOriginId),
                     destination_id: Number(this.selectedDestination.id),
                     destination_label: String(this.selectedDestination.label || ''),
                     items: this.items.map(item => ({
@@ -629,6 +694,11 @@ Alpine.store('cart', {
             return;
         }
 
+        if (!this.selectedShippingOriginId) {
+            alert('Pilih lokasi asal pengiriman terlebih dahulu.');
+            return;
+        }
+
         let adminNumber = this.whatsappNumber.replace(/\D/g, '');
 
         if (adminNumber.startsWith('0')) {
@@ -670,6 +740,9 @@ Alpine.store('cart', {
                         return result;
                     }, {}),
             })),
+            shipping_origin_id: this.selectedShippingOriginId
+                ? Number(this.selectedShippingOriginId)
+                : null,
             shipping_quote_token: this.selectedShippingRate
                 ? this.shippingQuoteToken
                 : null,
@@ -720,6 +793,12 @@ Alpine.store('cart', {
                 '*Nama:* ' + payload.name,
                 '*Nomor WhatsApp:* ' + payload.phone,
                 '*Alamat:* ' + payload.address,
+                ...(result.shipping_origin_name
+                    ? ['*Dikirim dari:* ' + result.shipping_origin_name
+                        + (result.shipping_origin_destination
+                            ? ' (' + result.shipping_origin_destination + ')'
+                            : '')]
+                    : []),
                 '',
                 '*Rincian Pesanan:*',
                 itemDetails,
