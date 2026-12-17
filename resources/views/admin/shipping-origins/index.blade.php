@@ -23,23 +23,6 @@
             </a>
         </div>
 
-        @if (session('success'))
-            <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-800" role="status">
-                {{ session('success') }}
-            </div>
-        @endif
-
-        @if ($errors->any())
-            <div class="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">
-                <p class="font-semibold">Lokasi belum dapat dihapus atau disimpan.</p>
-                <ul class="mt-1 list-inside list-disc">
-                    @foreach ($errors->all() as $error)
-                        <li>{{ $error }}</li>
-                    @endforeach
-                </ul>
-            </div>
-        @endif
-
         <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div class="border-b border-slate-100 px-5 py-4 sm:px-6">
                 <h2 class="font-semibold text-slate-900">Daftar lokasi</h2>
@@ -84,7 +67,9 @@
                                 <form
                                     action="{{ route('admin.shipping-origins.destroy', $origin) }}"
                                     method="POST"
-                                    onsubmit="return confirm('Hapus lokasi pengiriman ini?')"
+                                    data-confirm="Hapus lokasi pengiriman ini?"
+                                    data-confirm-title="Konfirmasi Penghapusan"
+                                    data-confirm-label="Hapus"
                                 >
                                     @csrf
                                     @method('DELETE')

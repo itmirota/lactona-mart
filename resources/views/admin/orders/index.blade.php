@@ -5,12 +5,6 @@
 
 @section('content')
 
-@if (session('success'))
-    <div class="rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">
-        {{ session('success') }}
-    </div>
-@endif
-
 <div class="space-y-6">
 
     <!-- Header -->
@@ -174,7 +168,9 @@
                                         <form
                                             action="{{ route('admin.orders.destroy', $order) }}"
                                             method="POST"
-                                            onsubmit="return confirm('Apakah Anda yakin ingin menghapus pesanan {{ $order->order_number }}? Data pesanan dan seluruh rincian produknya akan dihapus permanen.')"
+                                            data-confirm="Apakah Anda yakin ingin menghapus pesanan {{ $order->order_number }}? Data pesanan dan seluruh rincian produknya akan dihapus permanen."
+                                            data-confirm-title="Konfirmasi Penghapusan"
+                                            data-confirm-label="Hapus"
                                         >
                                             @csrf
                                             @method('DELETE')

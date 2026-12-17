@@ -10,6 +10,7 @@ use App\Http\Controllers\CategoryProductController;
 use App\Http\Controllers\CheckoutController;
 use App\Http\Controllers\ProductController;
 use App\Http\Controllers\ProductDiscountController;
+use App\Http\Controllers\VoucherController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\RajaOngkirShippingController;
 use App\Http\Controllers\StorefrontController;
@@ -19,6 +20,8 @@ use Illuminate\Support\Facades\Route;
 
 Route::get('/', [StorefrontController::class, 'home'])->name('home');
 Route::get('/produk-kami', [StorefrontController::class, 'products'])->name('products.public');
+Route::get('/aboutUs', [StorefrontController::class, 'about'])->name('about');
+Route::redirect('/about-us', '/aboutUs');
 Route::get('/keranjang/produk', [StorefrontController::class, 'cartProducts'])->name('cart.products');
 Route::get('/keranjang/wilayah', [RajaOngkirShippingController::class, 'destinations'])
     ->middleware('throttle:30,1')
@@ -31,6 +34,9 @@ Route::post('/keranjang/cek-ongkir', [RajaOngkirShippingController::class, 'esti
     ->name('cart.shipping.estimate');
 Route::get('/detail/{product}', [StorefrontController::class, 'detail'])
     ->name('detail');
+Route::post('/keranjang/cek-voucher', [CheckoutController::class, 'validateVoucher'])
+    ->middleware('throttle:20,1')
+    ->name('cart.voucher.validate');
 Route::post('/checkout', [CheckoutController::class, 'store'])
     ->name('checkout.store');
 
@@ -76,6 +82,17 @@ Route::prefix('lactonaAdmin')->middleware(['auth', 'active'])->group(function ()
         ->except('show')
         ->middleware('can:products.manage')
         ->names('admin.products');
+    Route::get('vouchers', [VoucherController::class, 'index'])
+        ->middleware('can:discounts.manage')->name('admin.vouchers.index');
+    Route::get('vouchers/create', [VoucherController::class, 'create'])
+        ->middleware('can:discounts.manage')->name('admin.vouchers.create');
+    Route::post('vouchers', [VoucherController::class, 'store'])
+        ->middleware('can:discounts.manage')->name('admin.vouchers.store');
+    Route::get('vouchers/{voucher}/download', [VoucherController::class, 'download'])
+        ->middleware('can:discounts.manage')->name('admin.vouchers.download');
+    Route::delete('vouchers/{voucher}', [VoucherController::class, 'destroy'])
+        ->middleware('can:discounts.manage')->name('admin.vouchers.destroy');
+
     Route::resource('discounts', ProductDiscountController::class)
         ->except('show')
         ->middleware('can:discounts.manage')

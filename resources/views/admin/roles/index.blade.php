@@ -12,12 +12,6 @@
         <p class="mt-1 text-sm text-slate-500">Tentukan menu yang tersedia untuk setiap kategori akun admin.</p>
     </div>
 
-    @if (session('success'))
-        <div class="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800" role="status">
-            {{ session('success') }}
-        </div>
-    @endif
-
     <div class="grid gap-5 lg:grid-cols-2">
         @forelse ($roles as $role)
             @php($roleLabel = config('admin.roles.'.$role->name, $role->name))

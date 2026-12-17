@@ -632,15 +632,36 @@ class ProductController extends Controller
             })
         );
     }
-
+    
     public function index(Request $request): View
     {
-        $query = Product::with([
-            'category',
-            'currentDiscounts',
-            'variantTypes.variants',
-            'images',
-        ]);
+        $query = Product::query()
+            ->with([
+                'category',
+                'currentDiscounts',
+                'variantTypes.variants',
+                'images',
+            ])
+            ->addSelect([
+                // Total stok fisik dari seluruh SKU aktif
+                'physical_stock' => DB::table('product_skus')
+                    ->selectRaw('COALESCE(SUM(product_skus.stock), 0)')
+                    ->whereColumn('product_skus.product_id', 'products.id')
+                    ->where('product_skus.is_active', true),
+
+                // Total stok yang sedang direservasi
+                'reserved_stock' => DB::table('order_sku_reservations')
+                    ->join(
+                        'product_skus',
+                        'product_skus.id',
+                        '=',
+                        'order_sku_reservations.product_sku_id'
+                    )
+                    ->selectRaw('COALESCE(SUM(order_sku_reservations.quantity), 0)')
+                    ->whereColumn('product_skus.product_id', 'products.id')
+                    ->where('product_skus.is_active', true)
+                    ->where('order_sku_reservations.status', 'reserved'),
+            ]);
 
         if ($request->query('status') === 'active') {
             $query->where('is_active', true);
@@ -653,9 +674,6 @@ class ProductController extends Controller
         return view('admin.products.index', compact('products'));
     }
 
-    /**
-     * Show the form for creating a new resource.
-     */
     public function create(): View
     {
         $categories = CategoryProduct::orderBy('name')->get();

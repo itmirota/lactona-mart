@@ -4,6 +4,8 @@ namespace App\Http\Controllers;
 
 use App\Models\Order;
 use App\Models\Product;
+use App\Models\Voucher;
+use App\Models\VoucherUsage;
 use App\Models\ShippingOrigin;
 use App\Services\RajaOngkirService;
 use Illuminate\Http\JsonResponse;
@@ -18,12 +20,119 @@ class CheckoutController extends Controller
 {
     public function __construct(private readonly RajaOngkirService $rajaOngkir) {}
 
+    public function validateVoucher(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'voucher_code' => ['required', 'string', 'max:80'],
+            'items' => ['required', 'array', 'min:1'],
+            'items.*.productId' => ['required', 'integer', 'exists:products,id'],
+            'items.*.skuId' => ['required', 'integer', 'exists:product_skus,id'],
+            'items.*.quantity' => ['required', 'integer', 'min:1'],
+        ]);
+
+        $code = strtoupper(trim($validated['voucher_code']));
+        $voucher = Voucher::whereJsonContains('codes', $code)->first();
+
+        if (! $voucher) {
+            throw ValidationException::withMessages(['voucher_code' => 'Kode voucher tidak ditemukan.']);
+        }
+
+        $usedCount = VoucherUsage::query()
+            ->where('voucher_id', $voucher->id)
+            ->where('code', $code)
+            ->count();
+
+        $reservedCount = DB::table('voucher_reservations')
+            ->where('voucher_id', $voucher->id)
+            ->where('code', $code)
+            ->where('status', 'reserved')
+            ->count();
+
+        $voucherUnavailable = $voucher->isReusable()
+            ? ($voucher->max_uses !== null && ($usedCount + $reservedCount) >= $voucher->max_uses)
+            : ($usedCount > 0 || $reservedCount > 0);
+
+        if ($voucherUnavailable) {
+            throw ValidationException::withMessages([
+                'voucher_code' => $voucher->isReusable()
+                    ? 'Kuota voucher sedang habis atau sudah dipesan oleh pelanggan lain.'
+                    : 'Kode voucher sudah digunakan atau sedang dipesan oleh pelanggan lain.',
+            ]);
+        }
+
+        $discount = $voucher->discount()
+            ->where('is_active', true)
+            ->where('promotion_type', 'voucher')
+            ->where('starts_at', '<=', now())
+            ->where(fn ($query) => $query->whereNull('ends_at')->orWhere('ends_at', '>=', now()))
+            ->with(['products', 'categories'])
+            ->first();
+
+        if (! $discount) {
+            throw ValidationException::withMessages(['voucher_code' => 'Voucher belum aktif atau masa berlakunya sudah berakhir.']);
+        }
+
+        $productIds = $discount->products->modelKeys();
+        $categoryIds = $discount->categories->modelKeys();
+        $eligibleSubtotal = 0;
+        $eligibleItems = [];
+
+        foreach ($validated['items'] as $item) {
+            $product = Product::query()->where('is_active', true)->find($item['productId']);
+            $sku = $product?->skus()->where('is_active', true)->find($item['skuId']);
+
+            if (! $product || ! $sku || (int) $sku->product_id !== (int) $product->id) {
+                throw ValidationException::withMessages(['items' => 'Keranjang berisi produk atau SKU yang tidak valid. Perbarui keranjang.']);
+            }
+
+            $matches = in_array((int) $product->id, $productIds, true)
+                || in_array((int) ($product->category_id ?? 0), $categoryIds, true);
+
+            if ($matches) {
+                $eligibleSubtotal += (int) $sku->price * (int) $item['quantity'];
+                $eligibleItems[] = [
+                    'product_id' => (int) $product->id,
+                    'sku_id' => (int) $sku->id,
+                ];
+            }
+        }
+
+        if ($eligibleSubtotal < (int) $discount->min_purchase) {
+            throw ValidationException::withMessages([
+                'voucher_code' => 'Minimum belanja untuk voucher ini adalah Rp '.number_format((int) $discount->min_purchase, 0, ',', '.').'.',
+            ]);
+        }
+
+        $discountAmount = $discount->discount_type === 'percentage'
+            ? (int) round($eligibleSubtotal * ((float) $discount->discount_value / 100))
+            : min($eligibleSubtotal, (int) $discount->discount_value);
+
+        if ($discount->max_discount !== null && $discount->discount_type === 'percentage') {
+            $discountAmount = min($discountAmount, (int) $discount->max_discount);
+        }
+
+        if ($discountAmount <= 0) {
+            throw ValidationException::withMessages(['voucher_code' => 'Voucher tidak memberikan potongan pada produk di keranjang.']);
+        }
+
+        return response()->json([
+            'success' => true,
+            'voucher_code' => $code,
+            'promotion_name' => $discount->promotion_name,
+            'eligible_subtotal' => $eligibleSubtotal,
+            'eligible_items' => $eligibleItems,
+            'discount_amount' => $discountAmount,
+            'message' => 'Voucher berhasil diterapkan.',
+        ]);
+    }
+
     public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
             'phone' => ['required', 'string', 'max:30'],
             'address' => ['required', 'string', 'max:2000'],
+            'voucher_code' => ['nullable', 'string', 'max:80'],
             'items' => ['required', 'array', 'min:1'],
             'items.*.productId' => ['required', 'integer', 'exists:products,id'],
             'items.*.skuId' => ['required', 'integer', 'exists:product_skus,id'],
@@ -45,6 +154,56 @@ class CheckoutController extends Controller
             $subtotalAmount = 0;
             $quoteTotalWeightGrams = 0;
             $hasCompleteWeights = true;
+            $voucher = null;
+            $voucherDiscount = null;
+            $voucherCode = strtoupper(trim((string) ($validated['voucher_code'] ?? '')));
+            $voucherEligibleSubtotal = 0;
+
+            if ($voucherCode !== '') {
+                $voucher = Voucher::query()
+                    ->whereJsonContains('codes', $voucherCode)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (! $voucher) {
+                    throw ValidationException::withMessages(['voucher_code' => 'Kode voucher tidak ditemukan.']);
+                }
+
+                $usedCount = VoucherUsage::query()
+                    ->where('voucher_id', $voucher->id)
+                    ->where('code', $voucherCode)
+                    ->count();
+
+                $reservedCount = DB::table('voucher_reservations')
+                    ->where('voucher_id', $voucher->id)
+                    ->where('code', $voucherCode)
+                    ->where('status', 'reserved')
+                    ->count();
+
+                $voucherUnavailable = $voucher->isReusable()
+                    ? ($voucher->max_uses !== null && ($usedCount + $reservedCount) >= $voucher->max_uses)
+                    : ($usedCount > 0 || $reservedCount > 0);
+
+                if ($voucherUnavailable) {
+                    throw ValidationException::withMessages([
+                        'voucher_code' => $voucher->isReusable()
+                            ? 'Kuota voucher sedang habis atau sudah dipesan oleh pelanggan lain.'
+                            : 'Kode voucher sudah digunakan atau sedang dipesan oleh pelanggan lain.',
+                    ]);
+                }
+
+                $voucherDiscount = $voucher->discount()
+                    ->where('is_active', true)
+                    ->where('promotion_type', 'voucher')
+                    ->where('starts_at', '<=', now())
+                    ->where(fn ($query) => $query->whereNull('ends_at')->orWhere('ends_at', '>=', now()))
+                    ->with(['products', 'categories'])
+                    ->first();
+
+                if (! $voucherDiscount) {
+                    throw ValidationException::withMessages(['voucher_code' => 'Voucher belum aktif atau masa berlakunya sudah berakhir.']);
+                }
+            }
 
             foreach ($validated['items'] as $item) {
                 $product = Product::query()
@@ -99,7 +258,6 @@ class CheckoutController extends Controller
                     $variantLabels[] = $type->name.': '.$variant->name;
                 }
 
-                // Cari SKU aktif yang memiliki kombinasi varian persis seperti pilihan pelanggan.
                 $sku = $product->skus
                     ->where('is_active', true)
                     ->first(function ($candidate) use ($normalizedSelections) {
@@ -133,8 +291,6 @@ class CheckoutController extends Controller
                     ]);
                 }
 
-                // Pemeriksaan tambahan: seluruh opsi pada SKU harus masih memiliki
-                // relasi varian yang valid dan berstatus aktif.
                 $hasUnavailableOption = $sku->options->contains(function ($option) {
                     return ! $option->variant
                         || ! $option->variant->is_active
@@ -147,17 +303,52 @@ class CheckoutController extends Controller
                     ]);
                 }
 
-                // Harga dasar selalu berasal dari SKU, bukan products.price atau variants.price.
-                $price = (int) $sku->price;
+                // Harga normal selalu berasal dari SKU.
+                $originalPrice = (int) $sku->price;
+                $price = $originalPrice;
+                $quantity = (int) $item['quantity'];
 
-                // Diskon hanya diterapkan jika SKU terpilih memenuhi aturan promo ukuran.
-                $discount = $product->currentDiscount;
+                // Snapshot informasi diskon produk.
+                $productDiscountName = null;
+                $productDiscountType = null;
+                $productDiscountValue = null;
+                $productDiscountAmount = 0;
 
-                if ($discount && $discount->appliesToSku($sku)) {
-                    $price = $discount->discountedPriceForSku($sku);
+                // Voucher yang valid menggantikan diskon produk;
+                // keduanya tidak ditumpuk.
+                $matchesVoucherTarget = false;
+
+                if ($voucherDiscount) {
+                    $eligibleProductIds = $voucherDiscount->products->modelKeys();
+                    $eligibleCategoryIds = $voucherDiscount->categories->modelKeys();
+
+                    $matchesVoucherTarget =
+                        in_array((int) $product->id, $eligibleProductIds, true)
+                        || in_array((int) ($product->category_id ?? 0), $eligibleCategoryIds, true);
+
+                    if ($matchesVoucherTarget) {
+                        $voucherEligibleSubtotal += $originalPrice * $quantity;
+                    }
                 }
 
-                $quantity = (int) $item['quantity'];
+                // Produk di luar cakupan voucher tetap menggunakan diskon produk.
+                if (! $matchesVoucherTarget) {
+                    $discount = $product->currentDiscount;
+
+                    if (
+                        $discount
+                        && ($discount->promotion_type ?? 'product') === 'product'
+                        && $discount->appliesToSku($sku)
+                    ) {
+                        $price = (int) $discount->discountedPriceForSku($sku);
+
+                        $productDiscountAmount = max(0, $originalPrice - $price);
+                        $productDiscountName = $discount->promotion_name;
+                        $productDiscountType = $discount->discount_type;
+                        $productDiscountValue = $discount->discount_value;
+                    }
+                }
+
                 $subtotal = $price * $quantity;
 
                 $subtotalAmount += $subtotal;
@@ -172,15 +363,95 @@ class CheckoutController extends Controller
                 } else {
                     $hasCompleteWeights = false;
                 }
-
+        
                 $orderItems[] = [
                     'product_id' => $product->id,
                     'product_name' => $product->name,
                     'variant_label' => implode(' / ', $variantLabels) ?: null,
+
+                    'original_unit_price' => $originalPrice,
                     'unit_price' => $price,
+                    'product_discount_amount' => $productDiscountAmount,
+                    'product_discount_name' => $productDiscountName,
+                    'product_discount_type' => $productDiscountType,
+                    'product_discount_value' => $productDiscountValue,
+
                     'quantity' => $quantity,
                     'subtotal' => $subtotal,
                 ];
+            }
+
+            // Kunci seluruh SKU dalam urutan ID agar checkout bersamaan tidak
+            // dapat mengambil stok yang sama melebihi jumlah tersedia.
+            $skuQuantities = collect($normalizedCartItems)
+                ->groupBy('sku_id')
+                ->map(fn ($rows) => (int) $rows->sum('quantity'))
+                ->sortKeys();
+
+            $lockedSkus = DB::table('product_skus')
+                ->whereIn('id', $skuQuantities->keys()->all())
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            if ($lockedSkus->count() !== $skuQuantities->count()) {
+                throw ValidationException::withMessages([
+                    'items' => 'Salah satu SKU sudah tidak tersedia. Perbarui keranjang.',
+                ]);
+            }
+
+            $skuReservationRows = [];
+
+            foreach ($skuQuantities as $skuId => $requestedQuantity) {
+                $lockedSku = $lockedSkus->get($skuId);
+
+                if (! $lockedSku || ! $lockedSku->is_active) {
+                    throw ValidationException::withMessages([
+                        'items' => 'Salah satu varian produk sudah tidak aktif. Perbarui keranjang.',
+                    ]);
+                }
+
+                $alreadyReserved = (int) DB::table('order_sku_reservations')
+                    ->where('product_sku_id', $skuId)
+                    ->where('status', 'reserved')
+                    ->sum('quantity');
+
+                $availableStock = (int) $lockedSku->stock - $alreadyReserved;
+
+                if ($availableStock < $requestedQuantity) {
+                    throw ValidationException::withMessages([
+                        'items' => "Stok hanya tersisa: ".max(0, $availableStock).".",
+                    ]);
+                }
+
+                $skuReservationRows[] = [
+                    'product_sku_id' => (int) $skuId,
+                    'quantity' => (int) $requestedQuantity,
+                ];
+            }
+
+            $voucherDiscountAmount = 0;
+            if ($voucherDiscount) {
+                if ($voucherEligibleSubtotal <= 0) {
+                    throw ValidationException::withMessages([
+                        'voucher_code' => 'Voucher tidak berlaku untuk produk yang ada di keranjang.',
+                    ]);
+                }
+
+                if ($voucherEligibleSubtotal < (int) $voucherDiscount->min_purchase) {
+                    throw ValidationException::withMessages([
+                        'voucher_code' => 'Minimum belanja untuk voucher ini adalah Rp '.number_format((int) $voucherDiscount->min_purchase, 0, ',', '.').'.',
+                    ]);
+                }
+
+                $voucherDiscountAmount = $voucherDiscount->discountedPriceForAmount($voucherEligibleSubtotal);
+                $voucherDiscountAmount = $voucherEligibleSubtotal - $voucherDiscountAmount;
+
+                if ($voucherDiscount->discount_type === 'percentage' && $voucherDiscount->max_discount !== null) {
+                    $rawDiscount = (int) round($voucherEligibleSubtotal * ((float) $voucherDiscount->discount_value / 100));
+                    $voucherDiscountAmount = min($rawDiscount, (int) $voucherDiscount->max_discount, $voucherEligibleSubtotal);
+                }
             }
 
             $shippingDetails = [
@@ -297,7 +568,7 @@ class CheckoutController extends Controller
                 ];
             }
 
-            $totalAmount = $subtotalAmount + $shippingDetails['cost'];
+            $totalAmount = max(0, $subtotalAmount - $voucherDiscountAmount) + $shippingDetails['cost'];
 
             // Buat pesanan terlebih dahulu menggunakan nomor sementara.
             $order = Order::create([
@@ -306,6 +577,8 @@ class CheckoutController extends Controller
                 'customer_phone' => $validated['phone'],
                 'customer_address' => $validated['address'],
                 'subtotal_amount' => $subtotalAmount,
+                'voucher_code' => $voucher ? $voucherCode : null,
+                'voucher_discount_amount' => $voucherDiscountAmount,
                 'shipping_cost' => $shippingDetails['cost'],
                 'shipping_courier' => $shippingDetails['courier'],
                 'shipping_service' => $shippingDetails['service'],
@@ -319,6 +592,7 @@ class CheckoutController extends Controller
                 'shipping_origin_destination' => $shippingDetails['origin_destination'],
                 'total_amount' => $totalAmount,
                 'status' => 'Menunggu Konfirmasi',
+                'expires_at' => now()->addMinutes(2),
             ]);
 
             // Bentuk nomor pesanan berdasarkan ID database.
@@ -330,6 +604,31 @@ class CheckoutController extends Controller
             ]);
 
             $order->items()->createMany($orderItems);
+
+            // Reservasi stok SKU berlaku sampai pesanan diproses atau dibatalkan.
+            foreach ($skuReservationRows as $reservation) {
+                DB::table('order_sku_reservations')->insert([
+                    'order_id' => $order->id,
+                    'product_sku_id' => $reservation['product_sku_id'],
+                    'quantity' => $reservation['quantity'],
+                    'status' => 'reserved',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
+
+            // Kuota voucher ikut direservasi saat checkout, tetapi belum
+            // menjadi penggunaan permanen sampai admin memilih Diproses.
+            if ($voucher) {
+                DB::table('voucher_reservations')->insert([
+                    'voucher_id' => $voucher->id,
+                    'order_id' => $order->id,
+                    'code' => $voucherCode,
+                    'status' => 'reserved',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+            }
 
             // Catat status awal pesanan.
             $order->statusHistories()->create([
@@ -351,6 +650,8 @@ class CheckoutController extends Controller
             'success' => true,
             'order_number' => $order->order_number,
             'subtotal_amount' => (float) $order->subtotal_amount,
+            'voucher_code' => $order->voucher_code,
+            'voucher_discount_amount' => (int) $order->voucher_discount_amount,
             'shipping_cost' => (int) $order->shipping_cost,
             'shipping_courier' => $order->shipping_courier,
             'shipping_service' => $order->shipping_service,

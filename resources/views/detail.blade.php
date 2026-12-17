@@ -34,6 +34,10 @@
         ->all();
 
     $activeDiscount = $product?->currentDiscount;
+    // Voucher tidak boleh memotong harga produk sebelum kode dimasukkan di keranjang.
+    if ($activeDiscount && $activeDiscount->promotion_type !== 'product') {
+        $activeDiscount = null;
+    }
     $hasSizeRestriction = $activeDiscount?->hasSizeRestrictionForProduct((int) $product?->id) ?? false;
 
     // Diskon global hanya dikirim jika promo berlaku untuk seluruh SKU produk.

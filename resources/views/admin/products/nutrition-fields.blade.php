@@ -586,7 +586,7 @@ document.addEventListener('DOMContentLoaded', function () {
         render();
     });
 
-    groupsContainer.addEventListener('click', function (event) {
+    groupsContainer.addEventListener('click', async function (event) {
         const addColumnButton = event.target.closest('[data-add-column]');
         const removeColumnButton = event.target.closest('[data-remove-group-column]');
         const addItemButton = event.target.closest('[data-add-item]');
@@ -647,7 +647,10 @@ document.addEventListener('DOMContentLoaded', function () {
             const itemIndex = Number(removeItemButton.dataset.removeItem);
 
             if (group.items.length <= 1) {
-                alert('Setiap grup harus memiliki minimal satu komponen nutrisi.');
+                await window.LactonaModal.notify(
+                    'Setiap grup harus memiliki minimal satu komponen nutrisi.',
+                    'warning'
+                );
                 return;
             }
 
@@ -656,7 +659,10 @@ document.addEventListener('DOMContentLoaded', function () {
 
         if (removeGroupButton) {
             if (nutritionData.groups.length <= 1) {
-                alert('Minimal harus ada satu grup nutrisi.');
+                await window.LactonaModal.notify(
+                    'Minimal harus ada satu grup nutrisi.',
+                    'warning'
+                );
                 return;
             }
 

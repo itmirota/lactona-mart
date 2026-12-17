@@ -5,6 +5,8 @@ namespace App\Http\Controllers;
 use App\Models\Product;
 use App\Models\ProductDiscount;
 use App\Models\ProductVariant;
+use App\Models\Voucher;
+use App\Models\CategoryProduct;
 use App\Services\ActivityLogger;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\View\View;
@@ -62,8 +64,10 @@ class ProductDiscountController extends Controller
     {
         $discount = null;
         $products = $this->productOptions();
+        $vouchers = Voucher::whereDoesntHave('discount')->orderByDesc('created_at')->get();
+        $categories = CategoryProduct::orderBy('name')->get();
 
-        return view('admin.discounts.create', compact('discount', 'products'));
+        return view('admin.discounts.create', compact('discount', 'products', 'vouchers', 'categories'));
     }
 
     public function store(Request $request): RedirectResponse
@@ -73,11 +77,13 @@ class ProductDiscountController extends Controller
 
         $productIds = $validated['product_ids'];
         $productSizes = $validated['product_sizes'];
-        unset($validated['product_ids'], $validated['product_sizes']);
+        $categoryIds = $validated['category_ids'];
+        unset($validated['product_ids'], $validated['product_sizes'], $validated['category_ids']);
 
-        DB::transaction(function () use ($validated, $productIds, $productSizes, $request): void {
+        DB::transaction(function () use ($validated, $productIds, $productSizes, $categoryIds, $request): void {
             $discount = ProductDiscount::create($validated + ['is_active' => $request->boolean('is_active')]);
             $discount->products()->sync($productIds);
+            $discount->categories()->sync($categoryIds);
             $this->syncProductSizes($discount, $productSizes);
 
             ActivityLogger::log(
@@ -101,22 +107,25 @@ class ProductDiscountController extends Controller
 
     public function edit(ProductDiscount $discount): View
     {
-        $discount->load(['products', 'sizeVariants']);
+        $discount->load(['products', 'sizeVariants', 'categories', 'voucher']);
         $products = $this->productOptions();
+        $vouchers = Voucher::whereDoesntHave('discount')->orWhereHas('discount', fn ($q) => $q->whereKey($discount->id))->get();
+        $categories = CategoryProduct::orderBy('name')->get();
 
-        return view('admin.discounts.edit', compact('discount', 'products'));
+        return view('admin.discounts.edit', compact('discount', 'products', 'vouchers', 'categories'));
     }
 
     public function update(Request $request, ProductDiscount $discount): RedirectResponse
     {
-        $validated = $this->validatedDiscount($request);
+        $validated = $this->validatedDiscount($request, $discount);
         $this->assertNoScheduleOverlap($validated, $request->boolean('is_active'), $discount);
 
         $productIds = $validated['product_ids'];
         $productSizes = $validated['product_sizes'];
-        unset($validated['product_ids'], $validated['product_sizes']);
+        $categoryIds = $validated['category_ids'];
+        unset($validated['product_ids'], $validated['product_sizes'], $validated['category_ids']);
 
-        DB::transaction(function () use ($discount, $validated, $productIds, $productSizes, $request): void {
+        DB::transaction(function () use ($discount, $validated, $productIds, $productSizes, $categoryIds, $request): void {
             $oldData = [
                 'promotion_name' => $discount->promotion_name,
                 'discount_type' => $discount->discount_type,
@@ -129,6 +138,7 @@ class ProductDiscountController extends Controller
 
             $discount->update($validated + ['is_active' => $request->boolean('is_active')]);
             $discount->products()->sync($productIds);
+            $discount->categories()->sync($categoryIds);
             $this->syncProductSizes($discount, $productSizes);
 
             ActivityLogger::log(
@@ -168,19 +178,34 @@ class ProductDiscountController extends Controller
 
     public function destroy(ProductDiscount $discount): RedirectResponse
     {
-        ActivityLogger::log(
-            'deleted',
-            'Promo Diskon',
-            "Menghapus promo {$discount->promotion_name}",
-            $discount,
-            [
-                'promotion_name' => $discount->promotion_name,
-                'discount_type' => $discount->discount_type,
-                'discount_value' => $discount->discount_value,
-            ]
-        );
+        DB::transaction(function () use ($discount): void {
+            // Kunci data promo agar pelepasan voucher dan penghapusan konsisten.
+            $discount = ProductDiscount::query()
+                ->lockForUpdate()
+                ->findOrFail($discount->id);
 
-        $discount->delete();
+            ActivityLogger::log(
+                'deleted',
+                'Promo Diskon',
+                "Menghapus promo {$discount->promotion_name}",
+                $discount,
+                [
+                    'promotion_name' => $discount->promotion_name,
+                    'discount_type' => $discount->discount_type,
+                    'discount_value' => $discount->discount_value,
+                    'voucher_id' => $discount->voucher_id,
+                ]
+            );
+
+            // Lepaskan voucher secara eksplisit agar dapat dihubungkan kembali
+            // atau dihapus setelah promo dihapus (termasuk jika model memakai SoftDeletes).
+            if ($discount->voucher_id !== null) {
+                $discount->voucher_id = null;
+                $discount->save();
+            }
+
+            $discount->delete();
+        });
 
         return redirect()->route('admin.discounts.index')->with('success', 'Promo diskon berhasil dihapus.');
     }
@@ -188,15 +213,21 @@ class ProductDiscountController extends Controller
     /**
      * @return array<string, mixed>
      */
-    private function validatedDiscount(Request $request): array
+    private function validatedDiscount(Request $request, ?ProductDiscount $ignore = null): array
     {
         $valueRules = $request->input('discount_type') === 'percentage'
             ? ['required', 'numeric', 'decimal:0,2', 'gt:0', 'max:100']
             : ['required', 'integer', 'min:1'];
 
         $validated = $request->validate([
-            'product_ids' => ['required', 'array', 'min:1'],
+            'promotion_type' => ['required', 'in:product,voucher'],
+            'voucher_id' => ['nullable', 'required_if:promotion_type,voucher', 'integer', 'exists:vouchers,id'],
+            'max_discount' => ['nullable', 'integer', 'min:1'],
+            'min_purchase' => ['nullable', 'integer', 'min:0'],
+            'product_ids' => ['nullable', 'array'],
             'product_ids.*' => ['required', 'integer', 'distinct', 'exists:products,id'],
+            'category_ids' => ['nullable', 'array'],
+            'category_ids.*' => ['required', 'integer', 'distinct', 'exists:category_products,id'],
             'product_sizes' => ['sometimes', 'array'],
             'product_sizes.*' => ['array'],
             'product_sizes.*.*' => ['required', 'integer', 'distinct', 'exists:product_variants,id'],
@@ -209,7 +240,28 @@ class ProductDiscountController extends Controller
             'is_active' => ['sometimes', 'boolean'],
         ]);
 
-        $productIds = array_map('intval', $validated['product_ids']);
+        $productIds = array_map('intval', $validated['product_ids'] ?? []);
+        $categoryIds = array_map('intval', $validated['category_ids'] ?? []);
+
+        if ($validated['promotion_type'] === 'product' && $productIds === []) {
+            throw ValidationException::withMessages(['product_ids' => 'Pilih minimal satu produk untuk promo produk.']);
+        }
+        if ($validated['promotion_type'] === 'voucher' && $productIds === [] && $categoryIds === []) {
+            throw ValidationException::withMessages(['product_ids' => 'Pilih minimal satu produk atau kategori untuk voucher.']);
+        }
+
+        if (! empty($validated['voucher_id'])) {
+            $voucherQuery = Voucher::whereKey($validated['voucher_id'])
+                ->where(function ($query) use ($ignore): void {
+                    $query->whereDoesntHave('discount');
+                    if ($ignore) {
+                        $query->orWhereHas('discount', fn ($discountQuery) => $discountQuery->whereKey($ignore->id));
+                    }
+                });
+            if (! $voucherQuery->exists()) {
+                throw ValidationException::withMessages(['voucher_id' => 'Batch voucher sudah terhubung ke promo lain.']);
+            }
+        }
         $productSizes = [];
 
         foreach (($validated['product_sizes'] ?? []) as $productId => $variantIds) {
@@ -281,7 +333,7 @@ class ProductDiscountController extends Controller
             array_push($eligiblePrices, ...$productEligiblePrices);
         }
 
-        if ($validated['discount_type'] === 'fixed') {
+        if ($validated['discount_type'] === 'fixed' && $validated['promotion_type'] === 'product') {
             $minimumPrice = min($eligiblePrices);
 
             if ((int) $validated['discount_value'] > $minimumPrice) {
@@ -294,7 +346,12 @@ class ProductDiscountController extends Controller
         return [
             'product_ids' => $productIds,
             'product_sizes' => $productSizes,
+            'category_ids' => $categoryIds,
             'promotion_name' => $validated['promotion_name'],
+            'promotion_type' => $validated['promotion_type'],
+            'voucher_id' => $validated['promotion_type'] === 'voucher' ? (int) $validated['voucher_id'] : null,
+            'max_discount' => $validated['max_discount'] ?? null,
+            'min_purchase' => (int) ($validated['min_purchase'] ?? 0),
             'description' => $validated['description'] ?? null,
             'discount_type' => $validated['discount_type'],
             'discount_value' => $validated['discount_value'],
@@ -311,16 +368,17 @@ class ProductDiscountController extends Controller
      */
     private function assertNoScheduleOverlap(array $validated, bool $isActive, ?ProductDiscount $ignore = null): void
     {
-        if (! $isActive) {
+        if (! $isActive || ($validated['promotion_type'] ?? 'product') === 'voucher') {
             return;
         }
 
         $startsAt = CarbonImmutable::parse($validated['starts_at']);
         $endsAt = $validated['ends_at'];
 
-        $overlapping = ProductDiscount::whereHas('products', function ($query) use ($validated): void {
-            $query->whereIn('products.id', $validated['product_ids']);
-        })
+        $overlapping = ProductDiscount::where('promotion_type', 'product')
+            ->whereHas('products', function ($query) use ($validated): void {
+                $query->whereIn('products.id', $validated['product_ids']);
+            })
             ->where('is_active', true)
             ->where(fn ($query) => $query->whereNull('ends_at')->orWhere('ends_at', '>=', $startsAt))
             ->when($endsAt !== null, fn ($query) => $query->where('starts_at', '<=', $endsAt))
@@ -329,7 +387,7 @@ class ProductDiscountController extends Controller
 
         if ($overlapping) {
             throw ValidationException::withMessages([
-                'schedule' => 'Jadwal promo bertumpuk dengan promo aktif lain pada salah satu produk yang dipilih. Pilih tanggal berbeda atau ubah produk yang dipilih.',
+                'schedule' => 'Jadwal diskon produk bertumpuk dengan diskon produk otomatis lain pada salah satu produk yang dipilih. Promo voucher tidak membatasi pemilihan produk ini.',
             ]);
         }
     }

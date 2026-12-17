@@ -175,19 +175,46 @@
                         {{ $product->name }}
                     </h4>
 
-                    {{-- Harga Produk --}}
+                    {{-- Harga produk: ambil harga SKU aktif termurah dan terapkan diskon produk yang memang berlaku pada SKU tersebut. --}}
+                    @php
+                        $cardDiscount = $product->currentDiscounts
+                            ->first(fn ($discount) => $discount->promotion_type === 'product');
+
+                        $cardPriceOptions = $product->skus
+                            ->where('is_active', true)
+                            ->where('stock', '>', 0)
+                            ->map(function ($sku) use ($cardDiscount) {
+                                $discountApplies = $cardDiscount && $cardDiscount->appliesToSku($sku);
+
+                                return [
+                                    'original' => (int) $sku->price,
+                                    'price' => $discountApplies
+                                        ? (int) $cardDiscount->discountedPriceForSku($sku)
+                                        : (int) $sku->price,
+                                    'discounted' => (bool) $discountApplies,
+                                ];
+                            })
+                            ->sortBy('price')
+                            ->first();
+
+                        $cardOriginalPrice = $cardPriceOptions['original'] ?? (int) $product->price;
+                        $cardFinalPrice = $cardPriceOptions['price'] ?? (int) $product->price;
+                        $showCardDiscount = ($cardPriceOptions['discounted'] ?? false)
+                            && $cardFinalPrice < $cardOriginalPrice;
+                    @endphp
+
                     <div class="mb-4 min-h-12">
-                        @if ($product->currentDiscount)
+                        @if ($showCardDiscount)
                             <span class="mb-1 inline-flex rounded-full bg-rose-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-rose-700">
-                                {{ $product->currentDiscount->promotion_name }}
+                                {{ $cardDiscount->promotion_name }}
                             </span>
                             <div class="flex flex-wrap items-baseline gap-x-2">
-                                <span class="text-xs font-medium text-gray-400 line-through">Rp {{ number_format($product->price, 0, ',', '.') }}</span>
-                                <span class="text-lg font-bold text-rose-700">Rp {{ number_format($product->discounted_price, 0, ',', '.') }}</span>
+                                <span class="text-xs font-medium text-gray-400 line-through">Rp {{ number_format($cardOriginalPrice, 0, ',', '.') }}</span>
+                                <span class="text-lg font-bold text-rose-700">Rp {{ number_format($cardFinalPrice, 0, ',', '.') }}</span>
                             </div>
                         @else
                             <p class="text-lg font-bold text-gray-900">
-                                Rp. {{ number_format($product->price, 0, ',', '.') }}
+                                Rp {{ number_format($cardFinalPrice, 0, ',', '.') }}
                             </p>
                         @endif
                     </div>
