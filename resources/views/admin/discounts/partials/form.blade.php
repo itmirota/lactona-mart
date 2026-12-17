@@ -8,6 +8,7 @@
         : [];
 
     $selectedProductSizes = old('product_sizes', $savedProductSizes);
+    $selectedCategoryIds = collect(old('category_ids', $discount?->categories?->modelKeys() ?? []))->map(fn ($id) => (string) $id);
 
     $discountValue = old('discount_value', $discount?->discount_value);
     $discountValue = $discountValue !== null
@@ -19,17 +20,6 @@
     @csrf
     @if ($discount)
         @method('PUT')
-    @endif
-
-    @if ($errors->any())
-        <div role="alert" class="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
-            <p class="font-semibold">Periksa kembali data promo:</p>
-            <ul class="mt-2 list-inside list-disc space-y-1">
-                @foreach ($errors->all() as $error)
-                    <li>{{ $error }}</li>
-                @endforeach
-            </ul>
-        </div>
     @endif
 
     <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
@@ -50,13 +40,32 @@
                 <textarea id="description" name="description" rows="3" maxlength="2000" placeholder="Jelaskan tema atau alasan promo ini diadakan." class="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm text-slate-900 outline-none transition placeholder:text-slate-400 focus:border-brand-dark focus:ring-2 focus:ring-brand-dark/10">{{ old('description', $discount?->description) }}</textarea>
                 @error('description') <p class="mt-1.5 text-xs text-rose-600">{{ $message }}</p> @enderror
             </div>
+            <div>
+                <label for="promotion_type" class="mb-1.5 block text-sm font-medium text-slate-700">Jenis promo <span class="text-rose-600">*</span></label>
+                <select id="promotion_type" name="promotion_type" required class="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm">
+                    <option value="product" @selected(old('promotion_type', $discount?->promotion_type ?? 'product') === 'product')>Diskon produk otomatis</option>
+                    <option value="voucher" @selected(old('promotion_type', $discount?->promotion_type ?? 'product') === 'voucher')>Promo menggunakan kode voucher</option>
+                </select>
+                @error('promotion_type')<p class="mt-1 text-xs text-rose-600">{{ $message }}</p>@enderror
+            </div>
+            <div id="voucher-batch-field" class="{{ old('promotion_type', $discount?->promotion_type ?? 'product') === 'voucher' ? '' : 'hidden' }}">
+                <label for="voucher_id" class="mb-1.5 block text-sm font-medium text-slate-700">Batch voucher <span class="text-rose-600">*</span></label>
+                <select id="voucher_id" name="voucher_id" class="w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm">
+                    <option value="">Pilih batch voucher</option>
+                    @foreach($vouchers as $voucher)
+                        <option value="{{ $voucher->id }}" @selected((string) old('voucher_id', $discount?->voucher_id) === (string) $voucher->id)>{{ $voucher->event_name }} — {{ number_format($voucher->total_vouchers) }} kode</option>
+                    @endforeach
+                </select>
+                @error('voucher_id')<p class="mt-1 text-xs text-rose-600">{{ $message }}</p>@enderror
+                <p class="mt-1 text-xs text-slate-500">Satu batch hanya dapat digunakan oleh satu promo.</p>
+            </div>
         </div>
     </section>
 
     <section class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
         <div class="mb-5">
-            <h2 class="font-semibold text-slate-900">Produk dan potongan</h2>
-            <p class="mt-1 text-sm text-slate-500">Pilih produk dan ukuran yang akan didiskon. Promo aktif pada produk yang sama tidak boleh memiliki jadwal bertumpuk.</p>
+            <h2 class="font-semibold text-slate-900">Produk, kategori, dan potongan</h2>
+            <p class="mt-1 text-sm text-slate-500">Pilih produk dan ukuran yang akan didiskon. Sesama diskon produk otomatis pada produk yang sama tidak boleh memiliki jadwal bertumpuk. Produk yang sama tetap boleh dipilih pada promo voucher.</p>
         </div>
 
         <div class="grid gap-5 sm:grid-cols-2">
@@ -150,6 +159,21 @@
                 <p id="discount-help" class="mt-1.5 text-xs text-slate-500">Masukkan persentase antara 0 sampai 100.</p>
                 @error('discount_value') <p class="mt-1.5 text-xs text-rose-600">{{ $message }}</p> @enderror
             </div>
+            <div id="voucher-limit-fields" class="sm:col-span-2 {{ old('promotion_type', $discount?->promotion_type ?? 'product') === 'voucher' ? '' : 'hidden' }}">
+                <div class="grid gap-4 sm:grid-cols-2">
+                    <div>
+                        <label for="max_discount" class="mb-1.5 block text-sm font-medium text-slate-700">Maksimal potongan (Rp, opsional)</label>
+                        <input id="max_discount" name="max_discount" type="number" min="1" step="1" value="{{ old('max_discount', $discount?->max_discount) }}" placeholder="Contoh: 10000" class="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm">
+                        <p class="mt-1 text-xs text-slate-500">Khusus persentase. Kosongkan jika tidak dibatasi.</p>
+                        @error('max_discount')<p class="mt-1 text-xs text-rose-600">{{ $message }}</p>@enderror
+                    </div>
+                    <div>
+                        <label for="min_purchase" class="mb-1.5 block text-sm font-medium text-slate-700">Minimum belanja (Rp)</label>
+                        <input id="min_purchase" name="min_purchase" type="number" min="0" step="1" value="{{ old('min_purchase', $discount?->min_purchase ?? 0) }}" class="w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-sm">
+                        @error('min_purchase')<p class="mt-1 text-xs text-rose-600">{{ $message }}</p>@enderror
+                    </div>
+                </div>
+            </div>
         </div>
     </section>
 
@@ -202,6 +226,10 @@
         const selectedCount = document.getElementById('selected-product-count');
         const unit = document.getElementById('discount-unit');
         const help = document.getElementById('discount-help');
+        const promotionType = document.getElementById('promotion_type');
+        const voucherBatchField = document.getElementById('voucher-batch-field');
+        const voucherLimitFields = document.getElementById('voucher-limit-fields');
+        const voucherInput = document.getElementById('voucher_id');
 
         if (!typeInput || !valueInput) return;
 
@@ -222,6 +250,13 @@
             });
         };
 
+        const updatePromotionType = () => {
+            const isVoucher = promotionType?.value === 'voucher';
+            voucherBatchField?.classList.toggle('hidden', !isVoucher);
+            voucherLimitFields?.classList.toggle('hidden', !isVoucher);
+            if (voucherInput) voucherInput.required = isVoucher;
+        };
+
         const updateDiscountInput = () => {
             const isPercentage = typeInput.value === 'percentage';
 
@@ -236,8 +271,10 @@
 
         productCheckboxes.forEach((checkbox) => checkbox.addEventListener('change', updateProducts));
         typeInput.addEventListener('change', updateDiscountInput);
+        promotionType?.addEventListener('change', updatePromotionType);
 
         updateProducts();
         updateDiscountInput();
+        updatePromotionType();
     })();
 </script>

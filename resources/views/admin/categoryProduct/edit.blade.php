@@ -12,17 +12,6 @@
         </a>
     </div>
 
-    <!-- Menampilkan pesan error validasi jika ada -->
-    @if ($errors->any())
-        <div class="bg-red-50 text-red-700 p-4 rounded-lg mb-6 border border-red-200">
-            <ul class="list-disc list-inside text-sm">
-                @foreach ($errors->all() as $error)
-                    <li>{{ $error }}</li>
-                @endforeach
-            </ul>
-        </div>
-    @endif
-
     <div class="bg-white rounded-xl shadow-sm border border-gray-100 overflow-hidden">
         <!-- Form Create -->
         <!-- Pastikan menambahkan enctype="multipart/form-data" karena ada upload gambar -->

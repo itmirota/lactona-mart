@@ -14,6 +14,10 @@ class ProductDiscount extends Model
 
     protected $fillable = [
         'promotion_name',
+        'promotion_type',
+        'voucher_id',
+        'max_discount',
+        'min_purchase',
         'description',
         'discount_type',
         'discount_value',
@@ -26,10 +30,28 @@ class ProductDiscount extends Model
     {
         return [
             'discount_value' => 'decimal:2',
+            'max_discount' => 'integer',
+            'min_purchase' => 'integer',
             'starts_at' => 'immutable_datetime',
             'ends_at' => 'immutable_datetime',
             'is_active' => 'boolean',
         ];
+    }
+
+
+    public function voucher()
+    {
+        return $this->belongsTo(Voucher::class);
+    }
+
+    public function categories(): BelongsToMany
+    {
+        return $this->belongsToMany(
+            CategoryProduct::class,
+            'discount_product_categories',
+            'discount_id',
+            'category_product_id'
+        )->withTimestamps();
     }
 
     public function products(): BelongsToMany
@@ -68,6 +90,9 @@ class ProductDiscount extends Model
 
     public function appliesToSku(ProductSku $sku): bool
     {
+        if (($this->promotion_type ?? 'product') !== 'product') {
+            return false;
+        }
         $variants = $this->relationLoaded('sizeVariants')
             ? $this->getRelation('sizeVariants')
             : $this->sizeVariants()->get();

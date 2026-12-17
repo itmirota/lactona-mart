@@ -3,9 +3,12 @@
 namespace App\Http\Controllers;
 
 use App\Models\Order;
+use App\Models\Voucher;
+use App\Models\VoucherUsage;
 use App\Services\ActivityLogger;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
@@ -38,7 +41,95 @@ class AdminOrderController extends Controller
             'statusHistories.user',
         ]);
 
-        return view('admin.orders.show', compact('order'));
+        $allStatuses = [
+            'Menunggu Konfirmasi',
+            'Diproses',
+            'Dikirim',
+            'Selesai',
+            'Dibatalkan',
+        ];
+
+        $voucher = null;
+        $voucherUsage = null;
+        $voucherUsedByAnotherOrder = false;
+        $voucherUsedByThisOrder = false;
+
+        if (filled($order->voucher_code)) {
+            $code = strtoupper(trim($order->voucher_code));
+
+            $voucher = Voucher::query()
+                ->whereJsonContains('codes', $code)
+                ->first();
+
+            // Satu order hanya boleh mempunyai satu catatan penggunaan.
+            $voucherUsage = VoucherUsage::query()
+                ->where('order_id', $order->id)
+                ->first();
+
+            $voucherUsedByThisOrder = (bool) $voucherUsage;
+
+            // Penggunaan oleh order lain hanya memblokir tipe single.
+            if ($voucher && ! $voucher->isReusable()) {
+                $voucherUsedByAnotherOrder = VoucherUsage::query()
+                    ->where('code', $code)
+                    ->where(function ($query) use ($order) {
+                        $query->where('order_id', '!=', $order->id)
+                            ->orWhereNull('order_id');
+                    })
+                    ->exists();
+            }
+        }
+
+        if ($voucherUsedByAnotherOrder) {
+            $availableStatuses = array_values(array_unique([
+                $order->status,
+                'Dibatalkan',
+            ]));
+        } elseif (filled($order->voucher_code) && ! $voucherUsedByThisOrder) {
+            // Pesanan dengan voucher harus masuk Diproses agar penggunaan tercatat.
+            $availableStatuses = [
+                'Menunggu Konfirmasi',
+                'Diproses',
+                'Dibatalkan',
+            ];
+
+            // Jika batch tidak ditemukan, atau kuota reusable habis,
+            // jangan tawarkan perubahan ke Diproses.
+            $canRedeem = $voucher !== null;
+
+            if ($voucher && $voucher->isReusable() && $voucher->max_uses !== null) {
+                $usedCount = $voucher->usages()
+                    ->where('code', strtoupper(trim($order->voucher_code)))
+                    ->count();
+
+                $canRedeem = $usedCount < $voucher->max_uses;
+            }
+
+            if (! $canRedeem) {
+                $availableStatuses = [
+                    'Menunggu Konfirmasi',
+                    'Dibatalkan',
+                ];
+            }
+
+            if (! in_array($order->status, $availableStatuses, true)) {
+                $availableStatuses[] = $order->status;
+            }
+        } else {
+            $availableStatuses = $allStatuses;
+        }
+
+        if ($order->expires_at && $order->expires_at->isPast() && $order->status === 'Menunggu Konfirmasi') {
+            $availableStatuses = ['Menunggu Konfirmasi', 'Dibatalkan'];
+        }
+
+        return view('admin.orders.show', compact(
+            'order',
+            'availableStatuses',
+            'voucherUsage',
+            'voucherUsedByAnotherOrder',
+            'voucherUsedByThisOrder'
+        ));
     }
 
     public function updateStatus(Request $request, Order $order)
@@ -57,17 +148,194 @@ class AdminOrderController extends Controller
         ]);
 
         DB::transaction(function () use ($order, $validated) {
+            $order = Order::query()
+                ->lockForUpdate()
+                ->findOrFail($order->id);
+
             $oldStatus = $order->status;
             $newStatus = $validated['status'];
 
-            // Hindari membuat riwayat jika status tidak berubah
             if ($oldStatus === $newStatus) {
                 return;
             }
 
-            $order->update([
-                'status' => $newStatus,
-            ]);
+            $allowedTransitions = [
+                'Menunggu Konfirmasi' => ['Diproses', 'Dibatalkan'],
+                'Diproses' => ['Dikirim', 'Dibatalkan'],
+                'Dikirim' => ['Selesai', 'Dibatalkan'],
+                'Selesai' => [],
+                'Dibatalkan' => [],
+            ];
+
+            if (! in_array($newStatus, $allowedTransitions[$oldStatus] ?? [], true)) {
+                throw ValidationException::withMessages([
+                    'status' => 'Perubahan status pesanan tidak sesuai dengan alur yang diizinkan.',
+                ]);
+            }
+
+            if (in_array($newStatus, ['Dikirim', 'Selesai'], true) && $oldStatus !== 'Diproses' && $oldStatus !== 'Dikirim') {
+                throw ValidationException::withMessages([
+                    'status' => 'Pesanan harus masuk status Diproses terlebih dahulu.',
+                ]);
+            }
+
+            if ($newStatus === 'Diproses') {
+                if ($oldStatus !== 'Menunggu Konfirmasi') {
+                    throw ValidationException::withMessages([
+                        'status' => 'Hanya pesanan Menunggu Konfirmasi yang dapat diproses.',
+                    ]);
+                }
+
+                if ($order->expires_at && $order->expires_at->isPast()) {
+                    throw ValidationException::withMessages([
+                        'status' => 'Waktu konfirmasi pesanan sudah habis. Pesanan harus dibatalkan.',
+                    ]);
+                }
+
+                // Konversi reservasi stok menjadi pengurangan stok permanen.
+                $stockReservations = DB::table('order_sku_reservations')
+                    ->where('order_id', $order->id)
+                    ->where('status', 'reserved')
+                    ->orderBy('product_sku_id')
+                    ->lockForUpdate()
+                    ->get();
+
+                if ($stockReservations->isEmpty()) {
+                    throw ValidationException::withMessages([
+                        'status' => 'Reservasi stok pesanan tidak ditemukan. Pesanan tidak dapat diproses.',
+                    ]);
+                }
+
+                $skuIds = $stockReservations->pluck('product_sku_id')->unique()->sort()->values();
+
+                $lockedSkus = DB::table('product_skus')
+                    ->whereIn('id', $skuIds)
+                    ->orderBy('id')
+                    ->lockForUpdate()
+                    ->get()
+                    ->keyBy('id');
+
+                foreach ($stockReservations as $reservation) {
+                    $sku = $lockedSkus->get($reservation->product_sku_id);
+
+                    if (! $sku || ! $sku->is_active || (int) $sku->stock < (int) $reservation->quantity) {
+                        throw ValidationException::withMessages([
+                            'status' => 'Stok SKU tidak lagi mencukupi. Pesanan tidak dapat diproses.',
+                        ]);
+                    }
+
+                    DB::table('product_skus')
+                        ->where('id', $sku->id)
+                        ->decrement('stock', (int) $reservation->quantity);
+                }
+
+                DB::table('order_sku_reservations')
+                    ->where('order_id', $order->id)
+                    ->where('status', 'reserved')
+                    ->update([
+                        'status' => 'consumed',
+                        'updated_at' => now(),
+                    ]);
+
+                // Konversi reservasi voucher menjadi VoucherUsage permanen.
+                $code = filled($order->voucher_code)
+                    ? strtoupper(trim($order->voucher_code))
+                    : null;
+
+                if ($code) {
+                    $voucher = Voucher::query()
+                        ->whereJsonContains('codes', $code)
+                        ->lockForUpdate()
+                        ->first();
+
+                    $voucherReservation = DB::table('voucher_reservations')
+                        ->where('order_id', $order->id)
+                        ->where('code', $code)
+                        ->where('status', 'reserved')
+                        ->lockForUpdate()
+                        ->first();
+
+                    if (! $voucher || ! $voucherReservation) {
+                        throw ValidationException::withMessages([
+                            'status' => 'Reservasi voucher tidak ditemukan atau voucher sudah tidak tersedia.',
+                        ]);
+                    }
+
+                    $existingUsage = VoucherUsage::query()
+                        ->where('order_id', $order->id)
+                        ->first();
+
+                    if (! $existingUsage) {
+                        if (! $voucher->isReusable()) {
+                            $usedByAnotherOrder = VoucherUsage::query()
+                                ->where('code', $code)
+                                ->where(function ($query) use ($order) {
+                                    $query->where('order_id', '!=', $order->id)
+                                        ->orWhereNull('order_id');
+                                })
+                                ->exists();
+
+                            if ($usedByAnotherOrder) {
+                                throw ValidationException::withMessages([
+                                    'status' => 'Kode voucher sudah digunakan oleh pesanan lain.',
+                                ]);
+                            }
+                        } elseif ($voucher->max_uses !== null) {
+                            $usedCount = VoucherUsage::query()
+                                ->where('voucher_id', $voucher->id)
+                                ->where('code', $code)
+                                ->count();
+
+                            $activeReservations = DB::table('voucher_reservations')
+                                ->where('voucher_id', $voucher->id)
+                                ->where('code', $code)
+                                ->where('status', 'reserved')
+                                ->count();
+
+                            if ($usedCount + $activeReservations > $voucher->max_uses) {
+                                throw ValidationException::withMessages([
+                                    'status' => 'Kuota voucher tidak mencukupi untuk pesanan ini.',
+                                ]);
+                            }
+                        }
+
+                        VoucherUsage::create([
+                            'voucher_id' => $voucher->id,
+                            'code' => $code,
+                            'order_id' => $order->id,
+                            'redeemed_at' => now(),
+                        ]);
+                    }
+
+                    DB::table('voucher_reservations')
+                        ->where('id', $voucherReservation->id)
+                        ->update([
+                            'status' => 'consumed',
+                            'updated_at' => now(),
+                        ]);
+                }
+            }
+
+            // Pembatalan sebelum Diproses melepaskan semua reservasi.
+            if ($newStatus === 'Dibatalkan' && $oldStatus === 'Menunggu Konfirmasi') {
+                DB::table('order_sku_reservations')
+                    ->where('order_id', $order->id)
+                    ->where('status', 'reserved')
+                    ->update([
+                        'status' => 'released',
+                        'updated_at' => now(),
+                    ]);
+
+                DB::table('voucher_reservations')
+                    ->where('order_id', $order->id)
+                    ->where('status', 'reserved')
+                    ->update([
+                        'status' => 'released',
+                        'updated_at' => now(),
+                    ]);
+            }
+
+            $order->update(['status' => $newStatus]);
 
             ActivityLogger::log(
                 'updated',
@@ -75,16 +343,11 @@ class AdminOrderController extends Controller
                 "Mengubah status pesanan {$order->order_number} dari {$oldStatus} menjadi {$newStatus}",
                 $order,
                 [
-                    'old' => [
-                        'status' => $oldStatus,
-                    ],
-                    'new' => [
-                        'status' => $newStatus,
-                    ],
+                    'old' => ['status' => $oldStatus],
+                    'new' => ['status' => $newStatus],
                 ]
             );
 
-            // Simpan riwayat perubahan
             $order->statusHistories()->create([
                 'user_id' => Auth::id(),
                 'old_status' => $oldStatus,
@@ -100,6 +363,16 @@ class AdminOrderController extends Controller
     public function destroy(Order $order)
     {
         DB::transaction(function () use ($order) {
+            DB::table('order_sku_reservations')
+                ->where('order_id', $order->id)
+                ->where('status', 'reserved')
+                ->update(['status' => 'released', 'updated_at' => now()]);
+
+            DB::table('voucher_reservations')
+                ->where('order_id', $order->id)
+                ->where('status', 'reserved')
+                ->update(['status' => 'released', 'updated_at' => now()]);
+
             ActivityLogger::log(
                 'deleted',
                 'Pesanan',

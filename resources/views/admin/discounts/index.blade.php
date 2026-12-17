@@ -19,15 +19,6 @@
         </a>
     </div>
 
-    @if (session('success'))
-        <div role="status" class="flex items-center gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">
-            <svg class="h-5 w-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m5 12 4 4L19 6"/>
-            </svg>
-            {{ session('success') }}
-        </div>
-    @endif
-
     <div class="grid gap-4 sm:grid-cols-3">
         <div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
             <p class="text-sm font-medium text-slate-500">Semua Promo</p>
@@ -195,7 +186,7 @@
                                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m16.862 4.487 2.651 2.651M6.75 17.25l3.75-.75L19.5 7.5a1.875 1.875 0 0 0-2.65-2.65L7.85 13.85l-1.1 3.4Z"/>
                                         </svg>
                                     </a>
-                                    <form action="{{ route('admin.discounts.destroy', $discount) }}" method="POST" onsubmit="return confirm('Hapus promo ini?')">
+                                    <form action="{{ route('admin.discounts.destroy', $discount) }}" method="POST" data-confirm="Hapus promo ini?" data-confirm-title="Konfirmasi Penghapusan" data-confirm-label="Hapus">
                                         @csrf
                                         @method('DELETE')
                                         <button type="submit" class="rounded-lg bg-rose-50 p-2 text-rose-700 transition hover:bg-rose-100" aria-label="Hapus {{ $discount->promotion_name }}" title="Hapus promo">

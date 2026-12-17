@@ -13,6 +13,8 @@ class Order extends Model
         'customer_phone',
         'customer_address',
         'subtotal_amount',
+        'voucher_code',
+        'voucher_discount_amount',
         'shipping_cost',
         'shipping_courier',
         'shipping_service',
@@ -26,12 +28,15 @@ class Order extends Model
         'shipping_origin_destination',
         'total_amount',
         'status',
+        'expires_at',
     ];
 
     protected $casts = [
         'total_amount' => 'decimal:2',
+        'expires_at' => 'immutable_datetime',
         'subtotal_amount' => 'decimal:2',
         'shipping_cost' => 'integer',
+        'voucher_discount_amount' => 'integer',
         'shipping_destination_id' => 'integer',
         'shipping_origin_id' => 'integer',
         'shipping_origin_destination_id' => 'integer',
@@ -40,6 +45,11 @@ class Order extends Model
     public function items(): HasMany
     {
         return $this->hasMany(OrderItem::class);
+    }
+
+    public function voucherUsage()
+    {
+        return $this->hasOne(VoucherUsage::class);
     }
 
     public function statusHistories(): HasMany

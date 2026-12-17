@@ -31,17 +31,22 @@
 
                     try {
                         const saved = localStorage.getItem(storageKey);
-                        if (saved !== null) this.open = saved === 'true';
+
+                        if (saved !== null) {
+                            this.open = saved === 'true';
+                        }
                     } catch (e) {}
 
-                    // Grup yang berisi halaman aktif selalu terbuka.
-                    // Hapus baris ini jika ingin murni mengikuti pilihan user.
-                    if (hasActive) this.open = true;
+                    if (hasActive) {
+                        this.open = true;
+                    }
 
                     this.$watch('open', value => {
-                        try { localStorage.setItem(storageKey, value); } catch (e) {}
+                        try {
+                            localStorage.setItem(storageKey, String(value));
+                        } catch (e) {}
                     });
-                },
+                }
             }));
         });
     </script>
@@ -162,6 +167,20 @@
                                 </a>
                             @endcan
 
+                            @can('discounts.manage')
+                                <a
+                                    href="{{ route('admin.vouchers.index') }}"
+                                    title="Voucher"
+                                    class="flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition
+                                    {{ request()->routeIs('admin.vouchers.*') ? 'bg-brand-light text-brand-dark' : 'text-slate-600 hover:bg-slate-50 hover:text-brand-dark' }}"
+                                >
+                                    <svg class="h-5 w-5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5v9a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5v-9ZM8 9h8m-8 6h4"/>
+                                    </svg>
+                                    <span class="sidebar-label whitespace-nowrap">Voucher</span>
+                                </a>
+                            @endcan
+
                             @can('categories.manage')
                                 <a
                                     href="{{ route('admin.categoryProducts.index') }}"
@@ -263,7 +282,10 @@
 
 
                 {{-- MANAJEMEN SISTEM --}}
-                @canany(['activity-logs.view', 'users.manage'])
+                @if(
+                    auth()->user()->hasRole('superadmin') ||
+                    auth()->user()->canAny(['activity-logs.view', 'users.manage'])
+                )
                     <div
                         x-data="sidebarGroup('sistem', {{ request()->routeIs('admin.users.*', 'admin.roles.*', 'admin.activity-logs.*') ? 'true' : 'false' }})"
                         class="sidebar-accordion"
@@ -337,10 +359,9 @@
                                     <span class="sidebar-label whitespace-nowrap">Log Aktivitas</span>
                                 </a>
                             @endcan
-
                         </div>
                     </div>
-                @endcanany
+                @endif
             </nav>
 
             <!-- Sidebar Footer -->
@@ -432,6 +453,8 @@
 
         </div>
     </div>
+
+    <x-notification-modal toast-notifications />
 
 <script>
     document.addEventListener('DOMContentLoaded', function () {

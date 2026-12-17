@@ -15,12 +15,6 @@
         </a>
     </div>
 
-    @if (session('success'))
-        <div class="rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-800" role="status">
-            {{ session('success') }}
-        </div>
-    @endif
-
     <div class="rounded-xl border border-slate-200 bg-white shadow-sm">
         <div class="flex flex-col gap-3 border-b border-slate-100 p-4 sm:flex-row sm:items-center sm:justify-between">
             <div>
@@ -64,7 +58,7 @@
                             <td class="whitespace-nowrap px-5 py-4">
                                 <div class="flex justify-center gap-3">
                                     <a href="{{ route('admin.users.edit', $user) }}" class="rounded-md border border-slate-200 px-3 py-1.5 text-xs font-semibold text-brand-dark hover:bg-brand-light">Edit</a>
-                                    <form action="{{ route('admin.users.destroy', $user) }}" method="POST" onsubmit="return confirm('Hapus akun admin ini?')">
+                                    <form action="{{ route('admin.users.destroy', $user) }}" method="POST" data-confirm="Hapus akun admin ini?" data-confirm-title="Konfirmasi Penghapusan" data-confirm-label="Hapus">
                                         @csrf
                                         @method('DELETE')
                                         <button type="submit" class="rounded-md border border-red-200 px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50">Hapus</button>

@@ -16,7 +16,7 @@ class StorefrontController extends Controller
 {
     public function home(): View
     {
-        $products = Product::with(['category', 'currentDiscounts.sizeVariants'])
+        $products = Product::with(['category', 'currentDiscounts.sizeVariants', 'skus'])
             ->where('is_active', true)
             ->latest()
             ->take(4)
@@ -27,7 +27,7 @@ class StorefrontController extends Controller
 
     public function products(): View
     {
-        $products = Product::with(['category', 'currentDiscounts.sizeVariants'])
+        $products = Product::with(['category', 'currentDiscounts.sizeVariants', 'skus'])
             ->where('is_active', true)
             ->latest()
             ->paginate(12);
@@ -35,11 +35,22 @@ class StorefrontController extends Controller
         return view('produk', compact('products'));
     }
 
+    public function about(): View
+    {
+        $activeProducts = Product::query()
+            ->where('is_active', true)
+            ->get(['id', 'name']);
+
+        return view('about', compact('activeProducts'));
+    }
+
     public function cartProducts(): JsonResponse
     {
-        $products = Product::with([
+        $products = Product::query()
+            ->where('is_active', true)
+            ->with([
             'currentDiscounts.sizeVariants',
-            'variantTypes.variants' => fn (Builder $query) => $query->where('is_active', true),
+            'variantTypes.variants' => fn ($query) => $query->where('is_active', true),
             'skus.options.variantType',
             'skus.options.variant',
         ])
@@ -48,7 +59,8 @@ class StorefrontController extends Controller
 
         $cartProducts = $products->map(function (Product $product): array {
             /** @var ProductDiscount|null $discount */
-            $discount = $product->currentDiscount;
+            $discount = $product->currentDiscounts
+                ->first(fn (ProductDiscount $item): bool => $item->promotion_type === 'product');
 
             $skus = $product->skus
                 ->where('is_active', true)
@@ -62,6 +74,7 @@ class StorefrontController extends Controller
                         'stock' => (int) $sku->stock,
                         'isActive' => (bool) $sku->is_active,
                         'discount' => $applies ? [
+                            'promotion_type' => $discount->promotion_type,
                             'promotion_name' => $discount->promotion_name,
                             'description' => $discount->description,
                             'type' => $discount->discount_type,
@@ -90,6 +103,7 @@ class StorefrontController extends Controller
                 'image' => $product->image_url,
                 'price' => (int) round((float) $product->price),
                 'discount' => $discount && ! $hasSizeRestriction ? [
+                    'promotion_type' => $discount->promotion_type,
                     'type' => $discount->discount_type,
                     'value' => (float) $discount->discount_value,
                 ] : null,

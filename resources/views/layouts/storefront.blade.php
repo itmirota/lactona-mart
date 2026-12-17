@@ -18,6 +18,7 @@
     data-cart-shipping-destinations-url="{{ route('cart.shipping.destinations') }}"
     data-cart-shipping-origins-url="{{ route('cart.shipping.origins') }}"
     data-cart-shipping-estimate-url="{{ route('cart.shipping.estimate') }}"
+    data-cart-voucher-url="{{ route('cart.voucher.validate') }}"
     data-checkout-url="{{ route('checkout.store') }}"
     class="font-sans text-gray-800 antialiased bg-gray-50 relative"
 >
@@ -54,7 +55,7 @@
                     <a href="#">COLLECTION</a>
                 </li>
                 <li :class="activeMenu === 'aboutUs' ? 'border-b-2 border-white pb-1' : 'hover:opacity-80 pb-1 border-b-2 border-transparent transition-colors cursor-pointer'">
-                    <a href="#">ABOUT US</a>
+                    <a href="/aboutUs">ABOUT US</a>
                 </li>
             </ul>
 
@@ -109,8 +110,7 @@
             <ul class="flex flex-col px-8 pt-4 space-y-4 text-sm font-medium tracking-wide">
                 <li><a href="/" class="block hover:text-brand-accent transition-colors">HOME</a></li>
                 <li><a href="/produk-kami" class="block hover:text-brand-accent transition-colors">PRODUK</a></li>
-                <li><a href="#" class="block hover:text-brand-accent transition-colors">COLLECTION</a></li>
-                <li><a href="#" class="block hover:text-brand-accent transition-colors">ABOUT US</a></li>
+                <li><a href="/aboutUs" class="block hover:text-brand-accent transition-colors">ABOUT US</a></li>
                 <!-- <li><a href="{{ route('admin.products.index') }}" class="block text-brand-accent hover:underline font-semibold transition-colors">ADMIN PANEL</a></li> -->
                 <li class="pt-4 border-t border-brand-teal/30">
                      <!-- Input pencarian khusus mobile -->
@@ -260,7 +260,7 @@
                                                 <h3 class="truncate text-sm font-semibold text-gray-900" x-text="item.name"></h3>
                                                 <p x-show="item.variantLabel" x-text="item.variantLabel" class="mt-1 text-xs text-gray-500"></p>
                                                 <p class="mt-2 text-sm font-semibold text-gray-800">
-                                                    <template x-if="item.discount && item.originalPrice > item.unitPrice">
+                                                    <template x-if="$store.cart.hasProductDiscount(item)">
                                                         <span class="mb-1 flex flex-wrap items-center gap-2">
                                                             <span
                                                                 class="text-xs font-medium text-gray-400 line-through"
@@ -274,13 +274,13 @@
                                                     </template>
                                                     <span
                                                         class="block"
-                                                        :class="item.discount && item.originalPrice > item.unitPrice ? 'text-rose-700' : 'text-gray-800'"
-                                                        x-text="'Rp ' + $store.cart.formatPrice(item.unitPrice)"
+                                                        :class="$store.cart.hasProductDiscount(item) ? 'text-rose-700' : 'text-gray-800'"
+                                                        x-text="'Rp ' + $store.cart.formatPrice($store.cart.displayUnitPrice(item))"
                                                     ></span>
                                                     <span
-                                                        x-show="item.discount && item.originalPrice > item.unitPrice"
+                                                        x-show="$store.cart.hasProductDiscount(item)"
                                                         class="mt-1 block text-[11px] font-medium text-emerald-700"
-                                                        x-text="'Hemat Rp ' + $store.cart.formatPrice(item.originalPrice - item.unitPrice)"
+                                                        x-text="'Hemat Rp ' + $store.cart.formatPrice(item.originalPrice - $store.cart.displayUnitPrice(item))"
                                                     ></span>
                                                 </p>
                                             </div>
@@ -312,15 +312,15 @@
                                                 >+</button>
                                             </div>
                                             <p class="text-sm font-semibold text-gray-900">
-                                                <template x-if="item.discount && item.originalPrice > item.unitPrice">
+                                                <template x-if="$store.cart.hasProductDiscount(item)">
                                                     <span
                                                         class="mb-1 block text-xs font-medium text-gray-400 line-through"
                                                         x-text="'Rp ' + $store.cart.formatPrice(item.originalPrice * item.quantity)"
                                                     ></span>
                                                 </template>
                                                 <span
-                                                    :class="item.discount && item.originalPrice > item.unitPrice ? 'text-rose-700' : 'text-gray-900'"
-                                                    x-text="'Rp ' + $store.cart.formatPrice(item.unitPrice * item.quantity)"
+                                                    :class="$store.cart.hasProductDiscount(item) ? 'text-rose-700' : 'text-gray-900'"
+                                                    x-text="'Rp ' + $store.cart.formatPrice($store.cart.displayUnitPrice(item) * item.quantity)"
                                                 ></span>
                                             </p>
                                         </div>
@@ -497,6 +497,45 @@
                         </div>
 
                         <form id="cart-checkout-form" @submit.prevent="$store.cart.sendToWhatsapp($event.target)" class="space-y-4 border-t border-gray-200 pt-6">
+                            <section class="rounded-xl border border-brand-light bg-brand-light/30 p-4">
+                                <div class="mb-2">
+                                    <h3 class="text-sm font-bold text-brand-dark">Punya kode voucher?</h3>
+                                    <p class="mt-1 text-xs leading-relaxed text-gray-600">Masukkan kode voucher untuk mendapatkan potongan sesuai syarat dan produk yang berlaku.</p>
+                                </div>
+                                <div class="flex gap-2">
+                                    <input
+                                        id="cart-voucher-code"
+                                        name="voucher_code"
+                                        type="text"
+                                        autocomplete="off"
+                                        maxlength="80"
+                                        x-model="$store.cart.voucherCode"
+                                        @input="$store.cart.clearVoucherPreview()"
+                                        @keydown.enter.prevent="$store.cart.applyVoucher()"
+                                        placeholder="Masukkan kode voucher"
+                                        class="min-w-0 flex-1 rounded-lg border-gray-300 text-sm uppercase shadow-sm focus:border-brand-dark focus:ring-brand-dark"
+                                    >
+                                    <button
+                                        type="button"
+                                        @click="$store.cart.applyVoucher()"
+                                        :disabled="$store.cart.voucherLoading || !$store.cart.voucherCode.trim()"
+                                        class="shrink-0 rounded-lg bg-brand-dark px-4 py-2 text-sm font-semibold text-white transition hover:bg-brand-teal disabled:cursor-not-allowed disabled:opacity-50"
+                                    >
+                                        <span x-show="!$store.cart.voucherLoading">Gunakan</span>
+                                        <span x-show="$store.cart.voucherLoading">Memeriksa...</span>
+                                    </button>
+                                </div>
+                                <div x-show="$store.cart.voucherApplied" class="mt-3 flex items-center justify-between gap-3 rounded-lg bg-white px-3 py-2">
+                                    <div>
+                                        <p class="text-xs font-semibold text-green-700" x-text="$store.cart.voucherApplied?.promotion_name"></p>
+                                        <p class="text-xs text-gray-600" x-text="'Kode ' + ($store.cart.voucherApplied?.code || '') + ' berhasil digunakan'"></p>
+                                    </div>
+                                    <button type="button" @click="$store.cart.removeVoucher()" class="text-xs font-semibold text-rose-600 hover:text-rose-700">Hapus</button>
+                                </div>
+                                <p x-show="$store.cart.voucherMessage" x-text="$store.cart.voucherMessage" class="mt-2 text-xs text-green-700"></p>
+                                <p x-show="$store.cart.voucherError" x-text="$store.cart.voucherError" class="mt-2 text-xs text-rose-600"></p>
+                            </section>
+
                             <div>
                                 <h3 class="text-base font-bold text-gray-900">Data Pembeli</h3>
                                 <p class="mt-1 text-sm text-gray-500">Admin akan menggunakan data ini untuk menghubungi kamu.</p>
@@ -695,6 +734,10 @@
                     <span class="text-gray-600">Subtotal produk</span>
                     <span class="font-semibold text-gray-900">Rp <span x-text="$store.cart.formatPrice($store.cart.subtotal)"></span></span>
                 </div>
+                <div x-show="$store.cart.voucherDiscountAmount > 0" class="mb-2 flex items-center justify-between text-sm">
+                    <span class="text-green-700">Diskon voucher</span>
+                    <span class="font-semibold text-green-700">- Rp <span x-text="$store.cart.formatPrice($store.cart.voucherDiscountAmount)"></span></span>
+                </div>
                 <div class="mb-2 flex items-center justify-between text-sm">
                     <span class="text-gray-600">Estimasi ongkir</span>
                     <span
@@ -787,6 +830,8 @@
             </div>
         </aside>
     </div>
+
+    <x-notification-modal />
 
 </body>
 </html>

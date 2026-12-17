@@ -15,16 +15,6 @@
         </a>
     </div>
 
-    @if ($errors->any())
-        <div class="mb-6 rounded-lg border border-red-200 bg-red-50 p-4 text-red-700">
-            <ul class="list-inside list-disc text-sm">
-                @foreach ($errors->all() as $error)
-                    <li>{{ $error }}</li>
-                @endforeach
-            </ul>
-        </div>
-    @endif
-
     <div class="overflow-hidden rounded-xl border border-gray-100 bg-white shadow-sm">
         <form action="{{ route('admin.products.store') }}" method="POST" enctype="multipart/form-data" class="space-y-8 p-4 sm:p-6 lg:p-8" data-product-wizard data-start-step="{{ $errors->has('nutrition_facts') || collect($errors->keys())->contains(fn ($key) => str_starts_with($key, 'nutrition_facts.')) ? 2 : 1 }}">
             @csrf
@@ -320,12 +310,18 @@ document.addEventListener('DOMContentLoaded', function () {
 
         Array.from(files).forEach(file => {
             if (!validTypes.includes(file.type)) {
-                alert(`${file.name}: format harus PNG, JPG, atau WEBP.`);
+                window.LactonaModal.notify(
+                    `${file.name}: format harus PNG, JPG, atau WEBP.`,
+                    'error'
+                );
                 return;
             }
 
             if (file.size > 2 * 1024 * 1024) {
-                alert(`${file.name}: ukuran maksimal 2 MB.`);
+                window.LactonaModal.notify(
+                    `${file.name}: ukuran maksimal 2 MB.`,
+                    'error'
+                );
                 return;
             }
 

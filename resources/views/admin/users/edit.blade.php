@@ -13,16 +13,6 @@
         <a href="{{ route('admin.users.index') }}" class="text-sm font-medium text-brand-dark hover:text-brand-accent">Kembali ke daftar</a>
     </div>
 
-    @if ($errors->any())
-        <div class="mb-6 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-            <ul class="list-inside list-disc space-y-1">
-                @foreach ($errors->all() as $error)
-                    <li>{{ $error }}</li>
-                @endforeach
-            </ul>
-        </div>
-    @endif
-
     <form action="{{ route('admin.users.update', $user) }}" method="POST" class="space-y-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
         @csrf
         @method('PUT')
