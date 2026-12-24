@@ -11,6 +11,7 @@ deployment:
     - /bin/cp -R routes $DEPLOYPATH/
     - /bin/cp -R artisan $DEPLOYPATH/
     - /bin/cp -R composer.json $DEPLOYPATH/
+    - /bin/cp -R .env.example $DEPLOYPATH/
     - /bin/cp -R composer.lock $DEPLOYPATH/
     - /bin/cp -R package.json $DEPLOYPATH/
     - /bin/cp -R vite.config.js $DEPLOYPATH/
