@@ -4,9 +4,10 @@ namespace App\Http\Controllers;
 
 use App\Models\Order;
 use App\Models\Product;
+use App\Models\ShippingOrigin;
 use App\Models\Voucher;
 use App\Models\VoucherUsage;
-use App\Models\ShippingOrigin;
+use App\Services\AdminDashboardNotificationService;
 use App\Services\RajaOngkirService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -18,7 +19,10 @@ use Illuminate\Validation\ValidationException;
 
 class CheckoutController extends Controller
 {
-    public function __construct(private readonly RajaOngkirService $rajaOngkir) {}
+    public function __construct(
+        private readonly RajaOngkirService $rajaOngkir,
+        private readonly AdminDashboardNotificationService $dashboardNotifications
+    ) {}
 
     public function validateVoucher(Request $request): JsonResponse
     {
@@ -363,7 +367,7 @@ class CheckoutController extends Controller
                 } else {
                     $hasCompleteWeights = false;
                 }
-        
+
                 $orderItems[] = [
                     'product_id' => $product->id,
                     'product_name' => $product->name,
@@ -421,7 +425,7 @@ class CheckoutController extends Controller
 
                 if ($availableStock < $requestedQuantity) {
                     throw ValidationException::withMessages([
-                        'items' => "Stok hanya tersisa: ".max(0, $availableStock).".",
+                        'items' => 'Stok hanya tersisa: '.max(0, $availableStock).'.',
                     ]);
                 }
 
@@ -636,6 +640,8 @@ class CheckoutController extends Controller
                 'old_status' => null,
                 'new_status' => $order->status,
             ]);
+
+            $this->dashboardNotifications->notifyNewOrder($order);
 
             return $order;
         });

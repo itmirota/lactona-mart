@@ -15,7 +15,7 @@ class CategoryProductController extends Controller
      */
     public function index(): View
     {
-        $categoryProducts = CategoryProduct::all();
+        $categoryProducts = CategoryProduct::withCount('products')->get();
 
         return view('admin.categoryProduct.index', [
             'categoryProducts' => $categoryProducts,

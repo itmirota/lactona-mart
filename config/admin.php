@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'low_stock_threshold' => (int) env('ADMIN_LOW_STOCK_THRESHOLD', 10),
     'roles' => [
         'admin' => 'Administrator',
         'staff' => 'Staff',
@@ -17,15 +18,20 @@ return [
             'group' => 'Manajemen Katalog',
             'description' => 'Mengelola produk dan variannya.',
         ],
-        'categories.manage' => [
-            'label' => 'Kategori',
-            'group' => 'Manajemen Katalog',
-            'description' => 'Mengelola kategori produk.',
-        ],
         'discounts.manage' => [
             'label' => 'Diskon',
             'group' => 'Manajemen Katalog',
             'description' => 'Mengelola promo dan diskon.',
+        ],
+        'vouchers.manage' => [
+            'label' => 'Voucher',
+            'group' => 'Manajemen Katalog',
+            'description' => 'Mengelola voucher dan kode voucher.',
+        ],
+        'categories.manage' => [
+            'label' => 'Kategori',
+            'group' => 'Manajemen Katalog',
+            'description' => 'Mengelola kategori produk.',
         ],
         'orders.manage' => [
             'label' => 'Pesanan',

@@ -632,46 +632,187 @@ class ProductController extends Controller
             })
         );
     }
-    
+
     public function index(Request $request): View
     {
-        $query = Product::query()
-            ->with([
-                'category',
-                'currentDiscounts',
-                'variantTypes.variants',
-                'images',
-            ])
-            ->addSelect([
-                // Total stok fisik dari seluruh SKU aktif
-                'physical_stock' => DB::table('product_skus')
-                    ->selectRaw('COALESCE(SUM(product_skus.stock), 0)')
-                    ->whereColumn('product_skus.product_id', 'products.id')
-                    ->where('product_skus.is_active', true),
+        $validated = $request->validate([
+            'search' => ['nullable', 'string', 'max:150'],
+            'category_id' => ['nullable', 'integer', 'exists:category_product,id'],
+            'status' => ['nullable', 'in:all,active,inactive'],
+            'stock' => ['nullable', 'in:all,safe,low,empty'],
+            'variant' => ['nullable', 'in:all,with,without'],
+            'sort' => ['nullable', 'in:newest,oldest,name_asc,name_desc,price_asc,price_desc,stock_asc,stock_desc'],
+            'per_page' => ['nullable', 'integer', 'in:10,15,25,50'],
+            'view' => ['nullable', 'in:table,grid'],
+        ]);
 
-                // Total stok yang sedang direservasi
-                'reserved_stock' => DB::table('order_sku_reservations')
-                    ->join(
-                        'product_skus',
-                        'product_skus.id',
-                        '=',
-                        'order_sku_reservations.product_sku_id'
-                    )
-                    ->selectRaw('COALESCE(SUM(order_sku_reservations.quantity), 0)')
-                    ->whereColumn('product_skus.product_id', 'products.id')
-                    ->where('product_skus.is_active', true)
-                    ->where('order_sku_reservations.status', 'reserved'),
-            ]);
+        $filters = [
+            'search' => trim($validated['search'] ?? ''),
+            'category_id' => $validated['category_id'] ?? '',
+            'status' => $validated['status'] ?? 'all',
+            'stock' => $validated['stock'] ?? 'all',
+            'variant' => $validated['variant'] ?? 'all',
+            'sort' => $validated['sort'] ?? 'newest',
+            'per_page' => (int) ($validated['per_page'] ?? 15),
+            'view' => $validated['view'] ?? 'table',
+        ];
 
-        if ($request->query('status') === 'active') {
-            $query->where('is_active', true);
-        } elseif ($request->query('status') === 'inactive') {
-            $query->where('is_active', false);
+        $lowStockThreshold = max(0, (int) config('admin.low_stock_threshold', 10));
+
+        // Agregasikan reservasi per SKU terlebih dahulu agar stok fisik
+        // tidak terhitung berulang ketika SKU mempunyai beberapa reservasi.
+        $reservedBySku = DB::table('order_sku_reservations')
+            ->where('status', 'reserved')
+            ->select('product_sku_id')
+            ->selectRaw('SUM(quantity) AS reserved_quantity')
+            ->groupBy('product_sku_id');
+
+        // Satu baris statistik per produk, termasuk produk tanpa SKU aktif.
+        $inventory = DB::table('product_skus')
+            ->leftJoinSub($reservedBySku, 'reservations', function ($join) {
+                $join->on('reservations.product_sku_id', '=', 'product_skus.id');
+            })
+            ->select('product_skus.product_id')
+            ->selectRaw('COUNT(*) AS total_skus')
+            ->selectRaw('SUM(CASE WHEN product_skus.is_active THEN 1 ELSE 0 END) AS active_skus')
+            ->selectRaw('SUM(CASE WHEN product_skus.is_active THEN COALESCE(product_skus.stock, 0) ELSE 0 END) AS physical_stock')
+            ->selectRaw('SUM(CASE WHEN product_skus.is_active THEN COALESCE(reservations.reserved_quantity, 0) ELSE 0 END) AS reserved_stock')
+            ->selectRaw('MIN(CASE WHEN product_skus.is_active THEN product_skus.price END) AS min_active_price')
+            ->selectRaw('MAX(CASE WHEN product_skus.is_active THEN product_skus.price END) AS max_active_price')
+            ->groupBy('product_skus.product_id');
+
+        $baseQuery = Product::query()
+            ->leftJoinSub($inventory, 'inventory', function ($join) {
+                $join->on('inventory.product_id', '=', 'products.id');
+            });
+
+        // Pertahankan definisi stok tersedia dari halaman sebelumnya:
+        // max(0, total stok fisik SKU aktif - total reservasi SKU aktif).
+        $stockDifference = 'COALESCE(inventory.physical_stock, 0) - COALESCE(inventory.reserved_stock, 0)';
+        $availableSql = "(CASE WHEN ($stockDifference) > 0 THEN ($stockDifference) ELSE 0 END)";
+
+        // Statistik global, tidak terpengaruh filter maupun pagination.
+        $summary = (clone $baseQuery)
+            ->selectRaw('COUNT(*) AS total')
+            ->selectRaw('COALESCE(SUM(CASE WHEN products.is_active THEN 1 ELSE 0 END), 0) AS active')
+            ->selectRaw(
+                "COALESCE(SUM(CASE WHEN $availableSql > 0 AND $availableSql <= ? THEN 1 ELSE 0 END), 0) AS low",
+                [$lowStockThreshold]
+            )
+            ->selectRaw("COALESCE(SUM(CASE WHEN $availableSql = 0 THEN 1 ELSE 0 END), 0) AS empty_stock")
+            ->toBase()
+            ->first();
+
+        $totalProducts = (int) $summary->total;
+        $activeProducts = (int) $summary->active;
+        $inactiveProducts = $totalProducts - $activeProducts;
+        $lowStockProducts = (int) $summary->low;
+        $outOfStockProducts = (int) $summary->empty_stock;
+
+        $categories = CategoryProduct::orderBy('name')->get(['id', 'name']);
+
+        // Daftar produk: ambil relasi sekaligus agar tidak terjadi N+1.
+        $query = (clone $baseQuery)
+            ->select('products.*')
+            ->selectRaw('COALESCE(inventory.physical_stock, 0) AS physical_stock')
+            ->selectRaw('COALESCE(inventory.reserved_stock, 0) AS reserved_stock')
+            ->selectRaw("$availableSql AS available_stock")
+            ->selectRaw('COALESCE(inventory.total_skus, 0) AS total_skus')
+            ->selectRaw('COALESCE(inventory.active_skus, 0) AS active_skus')
+            ->selectRaw('inventory.min_active_price AS min_active_price, inventory.max_active_price AS max_active_price')
+            ->with(['category', 'currentDiscounts', 'variantTypes.variants'])
+            ->withCount('images');
+
+        $search = $filters['search'];
+
+        if ($search !== '') {
+            $query->where(function ($query) use ($search) {
+                $query->where('products.name', 'like', "%{$search}%")
+                    ->orWhere('products.description', 'like', "%{$search}%")
+                    ->orWhereHas('category', function ($categoryQuery) use ($search) {
+                        $categoryQuery->where('name', 'like', "%{$search}%");
+                    })
+                    ->orWhereHas('skus', function ($skuQuery) use ($search) {
+                        $skuQuery->where('sku', 'like', "%{$search}%");
+                    });
+            });
         }
 
-        $products = $query->latest()->get();
+        if ($filters['category_id'] !== '') {
+            $query->where('products.category_id', $filters['category_id']);
+        }
 
-        return view('admin.products.index', compact('products'));
+        if ($filters['status'] === 'active') {
+            $query->where('products.is_active', true);
+        } elseif ($filters['status'] === 'inactive') {
+            $query->where('products.is_active', false);
+        }
+
+        if ($filters['stock'] === 'safe') {
+            $query->whereRaw("$availableSql > ?", [$lowStockThreshold]);
+        } elseif ($filters['stock'] === 'low') {
+            $query->whereRaw("$availableSql > 0 AND $availableSql <= ?", [$lowStockThreshold]);
+        } elseif ($filters['stock'] === 'empty') {
+            $query->whereRaw("$availableSql = 0");
+        }
+
+        // Definisi varian aktif sama dengan Blade yang lama.
+        $activeVariantTypes = function ($typeQuery) {
+            $typeQuery->where('is_active', true)
+                ->whereHas('variants', fn ($variantQuery) => $variantQuery->where('is_active', true));
+        };
+
+        if ($filters['variant'] === 'with') {
+            $query->whereHas('variantTypes', $activeVariantTypes);
+        } elseif ($filters['variant'] === 'without') {
+            $query->whereDoesntHave('variantTypes', $activeVariantTypes);
+        }
+
+        // Nilai sort telah dibatasi lewat validasi; tidak ada nama kolom
+        // mentah yang diambil dari input pengguna.
+        switch ($filters['sort']) {
+            case 'oldest':
+                $query->orderBy('products.created_at');
+                break;
+            case 'name_asc':
+                $query->orderBy('products.name');
+                break;
+            case 'name_desc':
+                $query->orderByDesc('products.name');
+                break;
+            case 'price_asc':
+            case 'price_desc':
+                // Produk tanpa SKU aktif selalu berada di bagian akhir.
+                $query->orderByRaw('CASE WHEN inventory.min_active_price IS NULL THEN 1 ELSE 0 END')
+                    ->orderBy('inventory.min_active_price', $filters['sort'] === 'price_asc' ? 'asc' : 'desc');
+                break;
+            case 'stock_asc':
+                $query->orderByRaw("$availableSql ASC");
+                break;
+            case 'stock_desc':
+                $query->orderByRaw("$availableSql DESC");
+                break;
+            default:
+                $query->orderByDesc('products.created_at');
+                break;
+        }
+
+        $products = $query
+            ->orderByDesc('products.id')
+            ->paginate($filters['per_page'])
+            ->appends($filters);
+
+        return view('admin.products.index', compact(
+            'products',
+            'categories',
+            'filters',
+            'lowStockThreshold',
+            'totalProducts',
+            'activeProducts',
+            'inactiveProducts',
+            'lowStockProducts',
+            'outOfStockProducts'
+        ));
     }
 
     public function create(): View

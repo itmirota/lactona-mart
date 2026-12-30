@@ -187,7 +187,9 @@ class RajaOngkirService
 
                 return [
                     'key' => sha1(implode('|', [$courierCode, $service, $cost, $etd, $index])),
-                    'courier' => (string) ($rate['name'] ?? strtoupper($courierCode)),
+                    'courier' => strtolower($courierCode) === 'jne'
+                        ? 'JNE'
+                        : (string) ($rate['name'] ?? strtoupper($courierCode)),
                     'courier_code' => $courierCode,
                     'service' => $service,
                     'description' => (string) ($rate['description'] ?? ''),

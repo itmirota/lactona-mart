@@ -3,11 +3,13 @@ import Alpine from 'alpinejs';
 const notificationModal = document.querySelector('[data-notification-modal]');
 const notificationToastContainer = document.querySelector('[data-notification-toast-container]');
 const notificationToastTemplate = document.querySelector('[data-notification-toast-template]');
+const notificationToastIsDefault = notificationToastContainer?.dataset.notificationToastDefault === 'true';
 const notificationQueue = [];
 let activeNotification = null;
 let notificationReturnFocus = null;
 let notificationPreviousOverflow = '';
 let notificationSessionActive = false;
+let cartStockSyncPromise = null;
 
 const notificationLabels = {
     success: 'Berhasil',
@@ -160,13 +162,20 @@ function showToastNotification(type, message, options = {}) {
 
     toast.querySelector('[data-notification-toast-dismiss]').addEventListener('click', dismissToast);
     notificationToastContainer.append(toast);
-    window.setTimeout(dismissToast, 6000);
+    window.setTimeout(dismissToast, 1200);
 
     return Promise.resolve(true);
 }
 
 window.LactonaModal = {
     notify(message, type = 'success', options = {}) {
+        if (notificationToastContainer && (options.toast ?? notificationToastIsDefault)) {
+            return showToastNotification(type, message, options);
+        }
+
+        return queueNotification(type, message, options);
+    },
+    toast(message, type = 'success', options = {}) {
         if (notificationToastContainer) {
             return showToastNotification(type, message, options);
         }
@@ -298,8 +307,6 @@ Alpine.store('cart', {
     productsLoading: false,
     productsError: '',
     productSearch: '',
-    lastAddedProduct: '',
-    addedProductTimer: null,
     destinationQuery: '',
     destinationResults: [],
     selectedDestination: null,
@@ -337,8 +344,15 @@ Alpine.store('cart', {
                         ...item,
                         unitPrice: Math.max(0, Math.round(Number(item.unitPrice))),
                         quantity: Math.max(1, Math.floor(Number(item.quantity))),
+                        stock: Number.isInteger(Number(item.stock))
+                            && item.stock !== null
+                            && item.stock !== ''
+                            ? Math.max(0, Math.floor(Number(item.stock)))
+                            : null,
+                        stockMessage: '',
                     }));
             }
+
         } catch {
             this.items = [];
         }
@@ -492,6 +506,7 @@ Alpine.store('cart', {
         }
 
         this.isOpen = true;
+        this.refreshCartStocks();
         this.loadShippingOrigins();
 
         window.requestAnimationFrame(() => {
@@ -512,6 +527,92 @@ Alpine.store('cart', {
         }
     },
 
+    async refreshCartStocks() {
+        if (!this.items.length || !this.productsUrl) {
+            return false;
+        }
+
+        if (cartStockSyncPromise) {
+            return cartStockSyncPromise;
+        }
+
+        const syncRequest = (async () => {
+            const response = await fetch(this.productsUrl, {
+                headers: {
+                    Accept: 'application/json',
+                },
+                credentials: 'same-origin',
+            });
+
+            if (!response.ok) {
+                throw new Error('Stok produk belum dapat diperbarui.');
+            }
+
+            const products = await response.json();
+
+            if (!Array.isArray(products)) {
+                throw new Error('Format stok produk tidak valid.');
+            }
+
+            const stockBySkuId = new Map();
+
+            products.forEach(product => {
+                (Array.isArray(product.skus) ? product.skus : []).forEach(sku => {
+                    stockBySkuId.set(
+                        String(sku.id),
+                        Math.max(0, Math.floor(Number(sku.stock) || 0))
+                    );
+                });
+            });
+
+            let quantityWasAdjusted = false;
+
+            this.items = this.items.map(item => {
+                const stock = stockBySkuId.get(String(item.skuId)) ?? 0;
+                const quantity = stock > 0
+                    ? Math.min(item.quantity, stock)
+                    : item.quantity;
+                const stockMessage = quantity < item.quantity
+                    ? 'Stok tersedia hanya ' + stock + '. Jumlah keranjang disesuaikan menjadi ' + stock + ' unit.'
+                    : stock === 0
+                        ? 'Stok produk ini sedang habis. Silakan hapus dari keranjang.'
+                        : '';
+
+                quantityWasAdjusted ||= quantity < item.quantity;
+
+                return {
+                    ...item,
+                    stock,
+                    quantity,
+                    stockMessage,
+                };
+            });
+
+            if (quantityWasAdjusted) {
+                this.invalidateShippingEstimate();
+                this.clearVoucherPreview('Stok produk berubah. Terapkan ulang voucher untuk memperbarui diskon.');
+            }
+
+            this.persist();
+
+            return true;
+        })().catch(error => {
+            console.error('Refresh cart stock error:', error);
+
+            return false;
+        });
+
+        cartStockSyncPromise = syncRequest;
+
+        try {
+            return await syncRequest;
+        } finally {
+            if (cartStockSyncPromise === syncRequest) {
+                cartStockSyncPromise = null;
+            }
+        }
+    },
+
     add(product) {
         const variants = Array.isArray(product.variants) ? product.variants : [];
         const variantKey = variants
@@ -520,9 +621,39 @@ Alpine.store('cart', {
             .join('|');
         const key = String(product.productId) + ':' + variantKey;
         const existingItem = this.items.find(item => item.key === key);
+        const stock = Number(product.stock);
+
+        if (!Number.isInteger(stock) || stock < 0) {
+            if (existingItem) {
+                existingItem.stockMessage = this.stockLimitMessage(existingItem.name, null);
+                this.persist();
+            }
+
+            return false;
+        }
+
+        if (stock === 0) {
+            if (existingItem) {
+                existingItem.stock = stock;
+                existingItem.stockMessage = this.stockLimitMessage(existingItem.name, stock);
+                this.persist();
+            }
+
+            return false;
+        }
 
         if (existingItem) {
+            existingItem.stock = stock;
+
+            if (existingItem.quantity >= stock) {
+                existingItem.stockMessage = this.stockLimitMessage(existingItem.name, stock);
+                this.persist();
+
+                return false;
+            }
+
             existingItem.quantity += 1;
+            existingItem.stockMessage = '';
             existingItem.originalPrice = Math.max(
                 0,
                 Math.round(Number(product.originalPrice ?? product.unitPrice) || 0)
@@ -562,6 +693,8 @@ Alpine.store('cart', {
                     : null,
                 skuId: product.skuId ? Number(product.skuId) : null,
                 sku: String(product.sku || ''),
+                stock,
+                stockMessage: '',
                 variants: variants.map(variant => ({
                     typeId: Number(variant.typeId),
                     variantId: Number(variant.variantId),
@@ -580,22 +713,58 @@ Alpine.store('cart', {
         this.clearVoucherPreview('Keranjang berubah. Terapkan ulang voucher untuk memperbarui diskon.');
         this.persist();
         this.showAddedToast(product.name);
+
+        return true;
     },
 
     showAddedToast(productName) {
-        this.lastAddedProduct = String(productName || 'Produk');
-        window.clearTimeout(this.addedProductTimer);
-
-        this.addedProductTimer = window.setTimeout(() => {
-            this.lastAddedProduct = '';
-            this.addedProductTimer = null;
-        }, 1800);
+        window.requestAnimationFrame(() => {
+            window.LactonaModal?.toast(
+                String(productName || 'Produk') + ' berhasil ditambahkan ke keranjang.',
+                'success',
+                {
+                    title: 'Produk berhasil ditambahkan',
+                }
+            );
+        });
     },
 
-    updateQuantity(key, amount) {
-        const item = this.items.find(cartItem => cartItem.key === key);
+    async updateQuantity(key, amount) {
+        let item = this.items.find(cartItem => cartItem.key === key);
 
         if (!item) {
+            return;
+        }
+
+        if (amount > 0 && cartStockSyncPromise) {
+            await cartStockSyncPromise;
+            item = this.items.find(cartItem => cartItem.key === key);
+        }
+
+        if (!item) {
+            return;
+        }
+
+        if (amount > 0 && !Number.isInteger(item.stock)) {
+            await this.refreshCartStocks();
+            item = this.items.find(cartItem => cartItem.key === key);
+        }
+
+        if (!item) {
+            return;
+        }
+
+        if (amount > 0 && (!Number.isInteger(item.stock) || item.stock <= 0)) {
+            item.stockMessage = this.stockLimitMessage(item.name, item.stock);
+            this.persist();
+
+            return;
+        }
+
+        if (amount > 0 && item.quantity + amount > item.stock) {
+            item.stockMessage = this.stockLimitMessage(item.name, item.stock);
+            this.persist();
+
             return;
         }
 
@@ -606,9 +775,20 @@ Alpine.store('cart', {
         }
 
         item.quantity += amount;
+        item.stockMessage = '';
         this.invalidateShippingEstimate();
         this.clearVoucherPreview('Jumlah produk berubah. Terapkan ulang voucher.');
         this.persist();
+    },
+
+    stockLimitMessage(productName, stock) {
+        const hasKnownStock = Number.isInteger(stock) && stock >= 0;
+        const isOutOfStock = hasKnownStock && stock === 0;
+        return !hasKnownStock
+            ? 'Stok ' + String(productName || 'produk') + ' belum dapat diperiksa. Coba lagi sebentar.'
+            : isOutOfStock
+                ? 'Stok produk ini sedang habis. Silakan hapus dari keranjang.'
+                : 'Stok tersedia hanya ' + stock + '. Jumlah tidak dapat melebihi stok tersebut.';
     },
 
     remove(key) {
@@ -1137,6 +1317,7 @@ Alpine.store('cart', {
             image: imageVariant?.image || product.image,
             skuId: selectedSku.id,
             sku: selectedSku.sku,
+            stock: Number(selectedSku.stock),
             originalPrice: Number(selectedSku.price) || 0,
             unitPrice: Number(unitPrice) || 0,
             discount: isVoucherPromotion
@@ -1153,6 +1334,8 @@ Alpine.store('cart', {
             return;
         }
 
+        const removedProductName = this.pendingRemoval.name;
+
         this.items = this.items.filter(item => item.key !== this.pendingRemoval.key);
         this.invalidateShippingEstimate();
         this.clearVoucherPreview('Produk dihapus. Terapkan ulang voucher.');
@@ -1162,6 +1345,11 @@ Alpine.store('cart', {
 
         window.requestAnimationFrame(() => {
             document.getElementById('cart-drawer-panel')?.focus();
+            window.LactonaModal?.toast(
+                String(removedProductName || 'Produk') + ' berhasil dihapus dari keranjang.',
+                'success',
+                { title: 'Produk dihapus' }
+            );
         });
     },
 

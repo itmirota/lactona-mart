@@ -12,15 +12,80 @@ use Illuminate\View\View;
 
 class AdminShippingOriginController extends Controller
 {
-    public function index(): View
+    public function index(Request $request): View
     {
+        // Validasi pencarian dan filter
+        $validated = $request->validate([
+            'search' => ['nullable', 'string', 'max:150'],
+            'status' => ['nullable', 'in:all,active,inactive,default'],
+        ]);
+
+        $search = trim($validated['search'] ?? '');
+        $status = $validated['status'] ?? 'all';
+
+        // Statistik seluruh lokasi pengiriman
+        $totalOrigins = ShippingOrigin::query()->count();
+
+        $activeOrigins = ShippingOrigin::query()
+            ->where('is_active', true)
+            ->count();
+
+        $inactiveOrigins = $totalOrigins - $activeOrigins;
+
+        // Mendapatkan lokasi utama
+        $defaultOrigin = ShippingOrigin::query()
+            ->where('is_default', true)
+            ->orderByDesc('is_active')
+            ->orderBy('sort_order')
+            ->orderBy('id')
+            ->first();
+
+        // Daftar lokasi pengiriman
         $origins = ShippingOrigin::query()
+
+            // Pencarian berdasarkan nama, alamat, dan wilayah
+            ->when($search !== '', function ($query) use ($search) {
+                $query->where(function ($query) use ($search) {
+                    $query
+                        ->where('name', 'like', "%{$search}%")
+                        ->orWhere('address', 'like', "%{$search}%")
+                        ->orWhere('rajaongkir_destination', 'like', "%{$search}%");
+                });
+            })
+
+            // Filter status aktif
+            ->when($status === 'active', function ($query) {
+                $query->where('is_active', true);
+            })
+
+            // Filter status nonaktif
+            ->when($status === 'inactive', function ($query) {
+                $query->where('is_active', false);
+            })
+
+            // Filter lokasi utama
+            ->when($status === 'default', function ($query) {
+                $query->where('is_default', true);
+            })
+
+            // Pengurutan dan pagination
             ->orderByDesc('is_default')
             ->orderBy('sort_order')
             ->orderBy('name')
-            ->paginate(15);
+            ->orderBy('id')
+            ->paginate(15)
+            ->withQueryString();
 
-        return view('admin.shipping-origins.index', compact('origins'));
+        // Mengirim seluruh variabel ke Blade
+        return view('admin.shipping-origins.index', compact(
+            'origins',
+            'totalOrigins',
+            'activeOrigins',
+            'inactiveOrigins',
+            'defaultOrigin',
+            'search',
+            'status'
+        ));
     }
 
     public function create(): View
