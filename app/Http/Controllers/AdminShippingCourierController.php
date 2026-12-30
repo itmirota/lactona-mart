@@ -41,6 +41,7 @@ class AdminShippingCourierController extends Controller
             $couriers = ShippingCourier::query()
                 ->orderBy('sort_order')
                 ->orderBy('name')
+                ->lockForUpdate()
                 ->get(['code', 'name', 'is_enabled']);
 
             $oldEnabledCouriers = $couriers
@@ -67,8 +68,15 @@ class AdminShippingCourierController extends Controller
                 return;
             }
 
-            ShippingCourier::query()->update(['is_enabled' => false]);
+            // Nonaktifkan ekspedisi yang tidak dipilih.
             ShippingCourier::query()
+                ->where('is_enabled', true)
+                ->whereNotIn('code', $validated['couriers'])
+                ->update(['is_enabled' => false]);
+
+            // Aktifkan ekspedisi yang dipilih.
+            ShippingCourier::query()
+                ->where('is_enabled', false)
                 ->whereIn('code', $validated['couriers'])
                 ->update(['is_enabled' => true]);
 

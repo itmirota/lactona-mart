@@ -1,4 +1,4 @@
-@props(['toastNotifications' => false])
+@props(['toastNotifications' => false, 'toastDefault' => null])
 
 @php
     $initialNotifications = [];
@@ -45,6 +45,7 @@
 @if ($toastNotifications)
     <div
         data-notification-toast-container
+        data-notification-toast-default="{{ ($toastDefault ?? $toastNotifications) ? 'true' : 'false' }}"
         role="region"
         aria-label="Notifikasi"
         aria-live="polite"

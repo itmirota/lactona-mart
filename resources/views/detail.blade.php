@@ -332,6 +332,7 @@
                     productId: this.productId,
                     skuId: selectedSku.id,
                     sku: selectedSku.sku,
+                    stock: Number(selectedSku.stock),
                     name: this.productName,
                     image: this.mainImage,
                     originalPrice: this.selectedBasePrice,
@@ -341,6 +342,7 @@
                 });
 
                 this.cartMessage = '';
+                cart.open();
             },
 
             toggleLens() {

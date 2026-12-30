@@ -1,6 +1,8 @@
 <?php
 
 use App\Http\Controllers\ActivityLogController;
+use App\Http\Controllers\AdminDashboardController;
+use App\Http\Controllers\AdminDashboardNotificationController;
 use App\Http\Controllers\AdminOrderController;
 use App\Http\Controllers\AdminRolePermissionController;
 use App\Http\Controllers\AdminShippingCourierController;
@@ -10,12 +12,10 @@ use App\Http\Controllers\CategoryProductController;
 use App\Http\Controllers\CheckoutController;
 use App\Http\Controllers\ProductController;
 use App\Http\Controllers\ProductDiscountController;
-use App\Http\Controllers\VoucherController;
 use App\Http\Controllers\ProfileController;
 use App\Http\Controllers\RajaOngkirShippingController;
 use App\Http\Controllers\StorefrontController;
-use App\Models\CategoryProduct;
-use App\Models\Product;
+use App\Http\Controllers\VoucherController;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/', [StorefrontController::class, 'home'])->name('home');
@@ -51,26 +51,13 @@ Route::middleware(['auth', 'active', 'can:dashboard.view'])->group(function () {
 });
 
 Route::prefix('lactonaAdmin')->middleware(['auth', 'active'])->group(function () {
-    Route::get('/', function () {
-        $totalProducts = Product::count();
-        $totalCategories = CategoryProduct::count();
-
-        $activeProducts = Product::where('is_active', true)->count();
-        $inactiveProducts = Product::where('is_active', false)->count();
-
-        $recentProducts = Product::with('category')
-            ->latest()
-            ->take(5)
-            ->get();
-
-        return view('admin.dashboard', compact(
-            'totalProducts',
-            'totalCategories',
-            'activeProducts',
-            'inactiveProducts',
-            'recentProducts'
-        ));
-    })->middleware('can:dashboard.view')->name('admin.dashboard');
+    Route::get('/', [AdminDashboardController::class, 'index'])
+        ->middleware('can:dashboard.view')
+        ->name('admin.dashboard');
+    Route::post('dashboard/updates', [AdminDashboardNotificationController::class, 'updates'])
+        ->name('admin.dashboard.updates');
+    Route::patch('dashboard/notifications/{notification}/read', [AdminDashboardNotificationController::class, 'markAsRead'])
+        ->name('admin.dashboard.notifications.read');
 
     Route::get('products/search', [ProductController::class, 'search'])
         ->middleware('can:products.manage')
@@ -83,15 +70,15 @@ Route::prefix('lactonaAdmin')->middleware(['auth', 'active'])->group(function ()
         ->middleware('can:products.manage')
         ->names('admin.products');
     Route::get('vouchers', [VoucherController::class, 'index'])
-        ->middleware('can:discounts.manage')->name('admin.vouchers.index');
+        ->middleware('can:vouchers.manage')->name('admin.vouchers.index');
     Route::get('vouchers/create', [VoucherController::class, 'create'])
-        ->middleware('can:discounts.manage')->name('admin.vouchers.create');
+        ->middleware('can:vouchers.manage')->name('admin.vouchers.create');
     Route::post('vouchers', [VoucherController::class, 'store'])
-        ->middleware('can:discounts.manage')->name('admin.vouchers.store');
+        ->middleware('can:vouchers.manage')->name('admin.vouchers.store');
     Route::get('vouchers/{voucher}/download', [VoucherController::class, 'download'])
-        ->middleware('can:discounts.manage')->name('admin.vouchers.download');
+        ->middleware('can:vouchers.manage')->name('admin.vouchers.download');
     Route::delete('vouchers/{voucher}', [VoucherController::class, 'destroy'])
-        ->middleware('can:discounts.manage')->name('admin.vouchers.destroy');
+        ->middleware('can:vouchers.manage')->name('admin.vouchers.destroy');
 
     Route::resource('discounts', ProductDiscountController::class)
         ->except('show')

@@ -295,21 +295,29 @@
                                                 </svg>
                                             </button>
                                         </div>
-                                        <div class="mt-3 flex items-center justify-between gap-3">
-                                            <div class="inline-flex items-center rounded border border-gray-200">
-                                                <button
-                                                    type="button"
-                                                    @click="$store.cart.updateQuantity(item.key, -1)"
-                                                    :aria-label="'Kurangi jumlah ' + item.name"
-                                                    class="flex h-8 w-8 items-center justify-center text-gray-600 transition hover:bg-gray-100"
-                                                >−</button>
-                                                <span class="min-w-8 text-center text-sm font-medium" x-text="item.quantity"></span>
-                                                <button
-                                                    type="button"
-                                                    @click="$store.cart.updateQuantity(item.key, 1)"
-                                                    :aria-label="'Tambah jumlah ' + item.name"
-                                                    class="flex h-8 w-8 items-center justify-center text-gray-600 transition hover:bg-gray-100"
-                                                >+</button>
+                                        <div class="mt-3 flex items-start justify-between gap-3">
+                                            <div class="min-w-0">
+                                                <div class="inline-flex items-center rounded border border-gray-200">
+                                                    <button
+                                                        type="button"
+                                                        @click="$store.cart.updateQuantity(item.key, -1)"
+                                                        :aria-label="'Kurangi jumlah ' + item.name"
+                                                        class="flex h-8 w-8 items-center justify-center text-gray-600 transition hover:bg-gray-100"
+                                                    >−</button>
+                                                    <span class="min-w-8 text-center text-sm font-medium" x-text="item.quantity"></span>
+                                                    <button
+                                                        type="button"
+                                                        @click="$store.cart.updateQuantity(item.key, 1)"
+                                                        :aria-label="'Tambah jumlah ' + item.name"
+                                                        class="flex h-8 w-8 items-center justify-center text-gray-600 transition hover:bg-gray-100"
+                                                    >+</button>
+                                                </div>
+                                                <p
+                                                    x-show="item.stockMessage"
+                                                    x-text="item.stockMessage"
+                                                    role="status"
+                                                    class="mt-2 max-w-[16rem] text-xs leading-4 font-medium text-amber-700"
+                                                ></p>
                                             </div>
                                             <p class="text-sm font-semibold text-gray-900">
                                                 <template x-if="$store.cart.hasProductDiscount(item)">
@@ -406,15 +414,6 @@
                                         class="px-4 py-6 text-center text-sm text-gray-500"
                                     ></p>
                                 </template>
-
-                                <p
-                                    x-show="$store.cart.lastAddedProduct"
-                                    x-text="$store.cart.lastAddedProduct + ' ditambahkan ke keranjang.'"
-                                    x-cloak
-                                    role="status"
-                                    aria-live="polite"
-                                    class="px-3 pt-3 text-xs font-medium text-brand-teal"
-                                ></p>
 
                                 <div
                                     x-show="!$store.cart.productsLoading && !$store.cart.productsError && $store.cart.filteredAddableProducts.length > 0"
@@ -831,7 +830,7 @@
         </aside>
     </div>
 
-    <x-notification-modal />
+    <x-notification-modal toast-notifications :toast-default="false" />
 
 </body>
 </html>
